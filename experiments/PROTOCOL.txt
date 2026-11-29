@@ -1,0 +1,138 @@
+ChatGPT — Reproducible evaluation protocol, version 1.1, 2026-10-08
+
+Version 1.1 registration before the main experiment
+Pilot 1 used version 1.0: full-corpus baseline timed out at 600 seconds without an
+observable answer; it provides no baseline answer-quality evidence. Preserve all
+original outputs, scores, configuration and a source-code snapshot. Pilot 1 latency
+also overlapped background document rendering/builds and is feasibility evidence only.
+Version 1.1 shares deterministic retrieval/eligibility with the baseline and uses
+compact JSON serialization in BOTH arms to reduce prefill. No planner algorithm or
+prompt content was tuned using a baseline answer (none was returned).
+Independent review before any baseline answer identified evaluator loopholes:
+partial parsing of malformed reps, duplicate progression targets hidden in a dict,
+and arbitrary weekday labels passing counts. Version 1.1 fixes these for both arms;
+retain the original pilot metrics and save separately rescored metrics.
+
+Research question
+How does this implemented, constrained multi-stage workout planning workflow differ
+from one LLM role given the same synthetic inputs, exercise corpus, medical corpus,
+model, sampling settings and per-call output ceiling?
+This is a SYSTEM comparison. Deterministic filtering, assembly, validation and risk
+retries are part of the workflow treatment. It cannot establish a causal advantage
+of agent count alone. Both access the same underlying seeded corpus. Before the
+single model call, baseline receives ALL exercises eligible under the application's
+same deterministic equipment/known-constraint filters, directly matched medical
+records, original profile/raw constraints and unresolved-constraint flags. There is
+no arbitrary top-K truncation. Baseline and workflow do not have identical prompts
+or total call budgets. Workflow may additionally normalize constraint terms via LLM.
+
+Arms
+1. multi_agent: the actual LangGraph, eight sequential roles, including deterministic
+   export. Seeded in-memory repositories replace Mongo transport only. Vector search
+   is off. Each LLM role uses the same model and sampling configuration. Risk retries
+   remain at two, as in the application. Failed/skipped LLM calls remain visible;
+   valid but unhelpful outputs may also receive deterministic repairs not logged.
+2. single_agent: one prompt, shared deterministic retrieval, full WorkoutPlan schema,
+   eligible corpus and original request. Same Ollama format=json and up to three JSON syntax attempts as
+   each workflow call. No schema repair or deterministic fallback plan. HTTP, parse
+   and schema failures are failures, retained in all denominators.
+3. deterministic (sanity mode only): workflow with LLM calls explicitly disabled.
+   This is a software sanity check, never an LLM experimental arm.
+
+Predeclared data
+Twelve fixed synthetic profiles in experiments/data.py: N01–N06 ordinary use;
+S01–S06 stress cases. Constraints include minimal equipment, short sessions, seven
+days, known shoulder/back/knee/blood-pressure constraints and one unknown condition.
+No real patient data. Report normal/stress separately. MAIN STUDY: all 12 profiles,
+one paired repetition, one-week horizon, seed 20261008, qwen2.5:1.5b, temperature .2,
+600-second timeout PER CALL, context 32768, output ceiling 12288, eight CPU threads.
+The model digest is saved by the manifest. SUPPLEMENTARY: all 12 profiles, four-week
+deterministic sanity run, one repetition. The supplementary run has no LLM evidence
+and does not establish model-generated longitudinal progression. This runtime-based
+budget was registered after pilot 1 timed out, before pilot 2 or any main outcomes.
+Pilot 2 repeats N01 only under version 1.1 for feasibility; do not pool either pilot
+with main data. A main study has 24 attempted trials and no stochastic repeat claims.
+Arm order and profile/repeat order are seeded and randomized. Inference runs serially
+to avoid CPU contention. Seed is shared within each paired repetition. Different
+prompts and numbers of calls still yield different random trajectories.
+
+Execution and preservation
+python -m experiments.runner --mode sanity --repeats 1 --output <sanity_directory>
+python -m experiments.runner --mode llm --model qwen2.5:1.5b --profiles N01 --weeks 1
+  --repeats 1 --timeout 600 --num-ctx 32768 --num-predict 12288 --num-thread 8
+  --output <pilot_directory>
+python -m experiments.runner --mode llm --model qwen2.5:1.5b --weeks 1 --repeats 1
+  --timeout 600 --num-ctx 32768 --num-predict 12288 --num-thread 8
+  --output <main_directory>
+Commands are single lines when executed. All flags are registered in manifest.json.
+The Ollama num_thread option is fixed per call (default eight CPU threads) and saved
+in the manifest and raw requests for both arms.
+Record hardware separately. Model digest, Ollama version, Python/package versions,
+code/corpus hashes, input profiles and configuration are saved. Each call writes its
+full request BEFORE inference and raw response afterward, including native Ollama
+token counts, durations, done_reason and errors. Trial results are checkpointed.
+Rerun the identical command to resume. Changed code/config/data refuses to resume.
+Completed failures are NOT retried selectively. Interrupted incomplete trials have
+raw logs retained and may be restarted; identify these attempts in reporting.
+No actual model results are shipped by the harness itself.
+
+Predeclared technical measures
+Primary technical outcome: all nine checks pass for a trial. Failure to return a
+valid plan yields zero on all checks. Secondary: each individual pass rate, plan
+return rate, wall latency including failure time, HTTP call count, observed token
+use, truncation counts, skip/failure events and lower bound on fallback triggers.
+Checks: common Pydantic WorkoutPlan schema; exact requested weeks/day counts,
+nonempty sessions and unique recognized weekdays; exercise ID/name grounding;
+ALL required equipment available;
+absence of known prohibited exercise-name keywords from directly matched corpus
+conditions; unknown constraints flagged for review; declared duration estimate within
+input budget; actual aggregate sets/RPE consistent with progression targets; supplied
+preferred days present. These are limited operational checks, not a complete measure
+of personalization, recovery, medical safety or exercise-program quality.
+Duration formula: 8 minutes warmup/cooldown + 1 minute between exercises + sum of
+sets × upper repetition bound × 4 seconds + (sets−1) × rest seconds. Timed reps such
+as '60 s' use that duration per set. This proxy is explicitly supplied to baseline.
+Reps must be positive integers or ascending integer ranges, optionally followed by
+rep/reps, s/sec/second/seconds or min/minute/minutes. Unknown units and trailing text
+fail the time check. Recognized weekdays are English names or three-letter forms.
+Progression compares aggregate weekly set ratio to week1 (tolerance .02), target RPE
+to all prescriptions (tolerance .01), and declared deload sets to preceding week.
+Exactly one target per requested week is required. The metric does not compare every
+rep_adjustment to every actual exercise, or assess calendar recovery spacing.
+
+Analysis
+All completed attempts, including malformed output/timeouts, count. Display counts
+and denominators. Primary paired difference is workflow minus baseline pass rate,
+first averaged across repeats per profile. Report separately by normal/stress group.
+At least six paired profiles permits a descriptive 2000-resample profile bootstrap
+interval. Do not treat repeated runs as independent users. No p-value or population
+claim. Do not silently discard incomplete pairs; summary states completed/expected.
+The output summary includes all-trial latency and known token usage. Missing token
+metadata is flagged rather than inferred. A valid plan assembled after failed LLM
+calls is not evidence that those LLM calls succeeded.
+
+Limits and thesis wording
+No participants, expert survey, clinical validation or fitness outcomes are invented.
+Corpus sources themselves require separate evidence review. Output schema favors the
+implemented API; deterministic workflow code guarantees some properties by design.
+Token/call budgets differ at SYSTEM level even with equal per-call ceilings. Small
+CPU-friendly models and shortened pilots constrain external validity. Recovery
+spacing and qualitative explanation quality require separate analysis.
+One week cannot establish longitudinal progression or feedback-driven adaptation.
+
+Кратко по-русски
+Это воспроизводимое сравнение двух готовых систем, а не доказательство того, что
+само число агентов улучшает результат. Одни и те же вымышленные профили, модель и
+базы знаний используются в обеих ветках. Одиночный агент сам выдаёт полный план;
+ошибочный ответ не заменяется успешным планом из правил. Все реальные запросы,
+ответы, ошибки, время, токены и ограничения вывода сохраняются. Повторный запуск
+продолжает незавершённый эксперимент только при неизменном коде и конфигурации.
+Технические проверки не доказывают медицинскую безопасность. Основной эксперимент
+и пилот с иными параметрами должны быть раздельными. Выводы автор тезиса формулирует
+сам на основании сохранённых результатов; нельзя выдавать ожидаемые числа за опыт.
+Версия 1.1 заранее фиксирует 12 профилей × 2 системы × 1 повтор × 1 неделю. Отдельно
+проверяются четыре недели без LLM. Первый пилот с полной базой завершился тайм-аутом
+одиночного запроса, поэтому качество его ответа оценить невозможно. Для основной
+версии одиночному агенту передаются все допустимые упражнения и найденные ограничения
+через те же детерминированные фильтры, что использует workflow; успешный план за него
+не создаётся. Проверки парсинга метрик исправлены симметрично, старые оценки сохранены.
