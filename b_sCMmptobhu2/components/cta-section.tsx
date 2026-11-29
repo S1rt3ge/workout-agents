@@ -23,7 +23,7 @@ export function CTASection() {
             <span className="text-primary">starts here.</span>
           </h2>
           <p className="max-w-md leading-relaxed text-muted-foreground">
-            Join thousands of athletes training smarter with AI agents that understand progressive overload, periodization, and recovery.
+            Explore a plan based on your training goals and available equipment. Review its schedule, estimated session duration, progression and automated risk findings.
           </p>
           <Link
             href="/onboarding"
@@ -48,7 +48,7 @@ export function CTASection() {
             </span>
           </div>
           <p className="text-xs text-muted-foreground/60">
-            Built with multi-agent AI. Designed for serious athletes.
+            A research prototype for multi-agent workout planning.
           </p>
         </div>
       </div>

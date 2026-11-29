@@ -15,50 +15,50 @@ import {
 const agents = [
   {
     id: 1,
-    name: "Intake Agent",
-    desc: "Collects goals, history, schedule, and preferences",
+    name: "Information Receiver",
+    desc: "Reads the goals, availability and experience you provide",
     icon: ClipboardList,
   },
   {
     id: 2,
-    name: "Assessment Agent",
-    desc: "Evaluates fitness level and movement capacity",
+    name: "Constraint Receiver",
+    desc: "Matches reported conditions to the stored knowledge base and records unresolved terms",
     icon: ScanSearch,
   },
   {
     id: 3,
-    name: "Safety Agent",
-    desc: "Flags injuries, contraindications, and risk factors",
-    icon: ShieldCheck,
+    name: "Exercise Selector",
+    desc: "Filters catalog exercises using equipment, constraints and previous risk exclusions",
+    icon: Dumbbell,
   },
   {
     id: 4,
-    name: "Split Agent",
-    desc: "Designs optimal training split and frequency",
+    name: "Schedule Maker",
+    desc: "Arranges sessions and estimates their duration from exercise prescriptions",
     icon: GitFork,
   },
   {
     id: 5,
-    name: "Strength Agent",
-    desc: "Programs compound and isolation exercises",
-    icon: Dumbbell,
-  },
-  {
-    id: 6,
-    name: "Cardio Agent",
-    desc: "Builds conditioning and energy system work",
+    name: "Progress Planner",
+    desc: "Applies a predefined four-week repetition, effort and deload cycle",
     icon: HeartPulse,
   },
   {
+    id: 6,
+    name: "Risk Assessment",
+    desc: "Reports detected concerns and can request another exercise selection within a retry limit",
+    icon: ShieldCheck,
+  },
+  {
     id: 7,
-    name: "Recovery Agent",
-    desc: "Manages deloads, sleep, and regeneration",
+    name: "Explainability",
+    desc: "Produces explanations of the plan and its recorded constraints",
     icon: Moon,
   },
   {
     id: 8,
-    name: "Output Agent",
-    desc: "Compiles, validates, and delivers your final plan",
+    name: "Plan Export",
+    desc: "Saves the schedule, risk findings and supporting references for review",
     icon: FileOutput,
   },
 ]
@@ -81,10 +81,10 @@ export function PipelineSection() {
             The Pipeline
           </p>
           <h2 className="font-heading text-4xl font-bold tracking-tight text-foreground sm:text-5xl text-balance">
-            8 agents, one mission
+            Eight stages, one workflow
           </h2>
           <p className="mx-auto mt-4 max-w-lg leading-relaxed text-muted-foreground">
-            Your plan flows through a chain of specialized AI agents. Each one validates the last, ensuring nothing is missed.
+            Your plan passes through these stages in order, with a limited return to exercise selection when critical concerns are detected. Automated checks have limits and do not establish clinical safety.
           </p>
         </motion.div>
 

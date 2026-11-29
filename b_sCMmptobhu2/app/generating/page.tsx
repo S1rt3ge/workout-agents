@@ -134,7 +134,8 @@ export default function GeneratingPage() {
         return
       }
 
-      setCurrentPlan(response.data)
+      const generatedPlan = response.data
+      setCurrentPlan(generatedPlan)
       setPendingGenerateRequest(null)
       if (navigationStartedRef.current) {
         return
@@ -145,7 +146,7 @@ export default function GeneratingPage() {
       setStatusText("All 8 agents completed. Opening your plan...")
       completionTimerRef.current = window.setTimeout(() => {
         setIsGenerating(false)
-        router.replace(`/plan/${response.data.plan_id}`)
+        router.replace(`/plan/${generatedPlan.plan_id}`)
       }, COMPLETION_PAUSE_MS)
     })()
   }, [
@@ -164,10 +165,20 @@ export default function GeneratingPage() {
 
     const events: SessionEvent[] = []
     const source = new EventSource(getSessionEventsStreamUrl(requestId))
+    const showExportFailure = (event?: SessionEvent) => {
+      const errorMessage = event?.payload.message ?? event?.payload.error
+      setStatusText(typeof errorMessage === "string" ? errorMessage : "The plan could not be saved. Please try again.")
+      setIsGenerating(false)
+      source.close()
+    }
 
     source.onmessage = (message) => {
       const event = JSON.parse(message.data) as SessionEvent
       events.push(event)
+      if (event.agent === "plan_export" && event.event === "failed") {
+        showExportFailure(event)
+        return
+      }
       const summary = summarizeEvents(events)
       setActiveAgentIndex(summary.activeAgentIndex)
       setStatusText(summary.statusText)
@@ -200,6 +211,13 @@ export default function GeneratingPage() {
     }
 
     source.addEventListener("done", () => source.close())
+    source.addEventListener("failed", (message) => {
+      try {
+        showExportFailure(JSON.parse(message.data) as SessionEvent)
+      } catch {
+        showExportFailure()
+      }
+    })
     source.addEventListener("timeout", () => {
       setStatusText("Session event stream timed out. Please try again.")
       source.close()
