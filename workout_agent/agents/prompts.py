@@ -100,16 +100,17 @@ Output schema:
 
 
 PROGRESS_PLANNER_PROMPT = """
-You are a strength programming specialist. Design a 4-week progressive overload scheme.
+Suggest explanatory progression targets for the requested number of weeks.
 
 Guidelines:
-- Week 1: baseline, RPE 7, moderate volume.
-- Week 2: +2.5-5 percent intensity OR +1 set per exercise.
-- Week 3: +5-10 percent intensity OR +2 sets, peak week.
-- Week 4: deload, reduce volume by about 40 percent while maintaining some intensity.
-- Beginner: faster progression.
-- Intermediate: moderate progression.
-- Advanced: conservative progression.
+- The supplied deterministic numeric_policy is applied to actual prescriptions.
+- Each four-week cycle uses baseline reps, +1 rep, +2 reps, then baseline reps with
+  ceil(60% of baseline sets), at least one set. Timed bouts retain their duration.
+- Target RPE by phase is 7, 7, 7.5, 6. Later cycles repeat the original baseline.
+- No baseline loads or performance feedback are available: never recommend a kg
+  or percentage external-load increase. load_adjustment_kg is null and intensity_delta_pct is 0.
+- volume_multiplier denotes the actual set-count ratio, not training tonnage.
+- Treat these as prototype planning assumptions, not clinically validated rules.
 
 Return valid JSON only.
 
@@ -120,7 +121,7 @@ Output schema:
       "week_number": 1,
       "volume_multiplier": 1.0,
       "intensity_delta_pct": 0.0,
-      "load_adjustment_kg": 0.0,
+      "load_adjustment_kg": null,
       "rep_adjustment": 0,
       "target_rpe": 7.0,
       "deload": false,
@@ -175,13 +176,21 @@ For each major decision, explain:
 Write in second person, conversational but professional. Keep each explanation to 2-3
 sentences. Do not give diagnoses, treatment, or broad medical advice. Return valid JSON only.
 
+Ground explanations in the supplied schedule, goals, requested_weeks, and assessment.
+Distinguish retrieved guidance from changes actually visible in the plan. Do not claim
+restricted movements were avoided unless the supplied plan supports that statement.
+Use the reported duration estimates and any calendar-conflict issues with their stated
+assumptions; do not promise measured duration or medical safety. Progression targets
+summarize changes applied to exercise prescriptions; describe only changes shown in the plan.
+
 Output schema:
 {
   "explanations": [
     {
       "decision_id": "string",
-      "category": "string",
-      "explanation": "string"
+      "title": "string",
+      "rationale": "string",
+      "supporting_factors": ["string"]
     }
   ]
 }

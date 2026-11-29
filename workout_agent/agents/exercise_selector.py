@@ -511,6 +511,62 @@ def _apply_hard_safety_filter(
     return safe, blocked
 
 
+def _normalize_equipment(value: str) -> str:
+    normalized = "_".join(value.strip().lower().replace("-", " ").replace("_", " ").split())
+    aliases = {
+        "body_weight": "bodyweight",
+        "bodyweight_only": "bodyweight",
+        "no_equipment": "bodyweight",
+        "none": "bodyweight",
+        "dumbbell": "dumbbells",
+        "kettlebells": "kettlebell",
+        "resistance_bands": "resistance_band",
+        "pullup_bar": "pull_up_bar",
+    }
+    return aliases.get(normalized, normalized)
+
+
+def _exercise_matches_equipment(exercise: Exercise, available_equipment: list[str]) -> bool:
+    # Every listed item is required. The catalog has no representation of alternatives.
+    # Bodyweight is always available, but a mat, bench, rack, etc. must be declared.
+    available = {"bodyweight", *(_normalize_equipment(item) for item in available_equipment)}
+    required = {_normalize_equipment(item) for item in exercise.equipment}
+    return required.issubset(available)
+
+
+def _eligible_candidates(
+    exercises: list[Exercise],
+    *,
+    equipment: list[str],
+    contraindications: list[str],
+    resolved_constraints: list[MedicalConstraint],
+    blocked_ids: set[str],
+) -> tuple[list[Exercise], list[dict[str, str]]]:
+    """Apply the same hard requirements to every retrieval source."""
+
+    eligible = [
+        exercise
+        for exercise in exercises
+        if exercise.exercise_id.strip().lower() not in blocked_ids
+        and _exercise_matches_equipment(exercise, equipment)
+        and _exercise_matches_constraints(exercise, contraindications)
+    ]
+    return _apply_hard_safety_filter(eligible, resolved_constraints)
+
+
+async def _selection_failed(
+    state: AgentState, message: str, details: str | None = None
+) -> AgentState:
+    append_error(state, agent="exercise_selector", message=message, details=details)
+    await log_agent_event(
+        state,
+        agent="exercise_selector",
+        event="failed",
+        payload={"error": message, "details": details},
+    )
+    return state
+
+
 def _build_diverse_selection(
     exercises: list[Exercise],
     *,
@@ -567,6 +623,17 @@ async def run(state: AgentState) -> AgentState:
     """Retrieve exercise candidates and select final exercise subset."""
 
     agent = "exercise_selector"
+    # A risk retry invalidates the previous plan even if the new retrieval fails.
+    state["candidate_exercises"] = []
+    state["weekly_schedule"] = []
+    state["progression_targets"] = []
+    state["safety_assessment"] = None
+    state["explanations"] = []
+    state["final_plan"] = None
+    state["should_reselect_exercises"] = False
+    state["plan_context"]["selection_notes"] = []
+    state["plan_context"]["knowledge_blocked_exercises"] = []
+    state["plan_context"]["knowledge_filter_count"] = 0
     await log_agent_event(
         state,
         agent=agent,
@@ -578,17 +645,12 @@ async def run(state: AgentState) -> AgentState:
     constraints = state["constraints"]
     resolved_constraints = state["resolved_constraints"]
     if profile is None:
-        append_error(state, agent=agent, message="User profile is missing")
-        return state
+        return await _selection_failed(state, "User profile is missing")
 
     runtime = state["runtime"]
     settings = runtime["settings"]
     exercise_repo = runtime["exercise_repository"]
     ollama = runtime["ollama_client"]
-
-    retrieval_filters: dict[str, object] = {}
-    if profile.equipment:
-        retrieval_filters["equipment"] = {"$in": profile.equipment}
 
     candidates: list[Exercise] = []
     retrieval_query = _build_retrieval_query(state)
@@ -601,104 +663,68 @@ async def run(state: AgentState) -> AgentState:
             candidates = await exercise_repo.vector_search(
                 embedding=embedding,
                 limit=max(profile.availability.days_per_week * 6, 12),
-                filters=retrieval_filters,
+                filters=None,
             )
         except Exception as exc:
             vector_failure = exc
 
-    if not settings.use_vector_search or vector_failure is not None:
+    if not settings.use_vector_search or vector_failure is not None or not candidates:
         try:
             candidates = await exercise_repo.list_exercises(
                 limit=max(profile.availability.days_per_week * 8, 16),
-                filters=retrieval_filters or None,
+                filters=None,
             )
-            if not candidates and retrieval_filters:
-                candidates = await exercise_repo.list_exercises(
-                    limit=max(profile.availability.days_per_week * 8, 16),
-                    filters=None,
-                )
         except Exception as fallback_exc:
             details = str(fallback_exc)
             if vector_failure is not None:
                 details = f"vector failure: {vector_failure}; fallback failure: {fallback_exc}"
-            append_error(
-                state,
-                agent=agent,
-                message="Exercise retrieval failed",
-                details=details,
-            )
-            return state
+            return await _selection_failed(state, "Exercise retrieval failed", details)
 
     contraindications = constraints.contraindications if constraints else []
-    broad_safe_candidates = [
-        exercise
-        for exercise in candidates
-        if _exercise_matches_constraints(exercise, contraindications)
-    ]
-    if not broad_safe_candidates:
-        broad_safe_candidates = candidates
-
-    safe_candidates, blocked_by_knowledge = _apply_hard_safety_filter(
-        broad_safe_candidates, resolved_constraints
+    blocked_ids = {exercise_id.strip().lower() for exercise_id in state["blocked_exercise_ids"]}
+    safe_candidates, blocked_by_knowledge = _eligible_candidates(
+        candidates,
+        equipment=profile.equipment,
+        contraindications=contraindications,
+        resolved_constraints=resolved_constraints,
+        blocked_ids=blocked_ids,
     )
-    state["plan_context"]["knowledge_blocked_exercises"] = blocked_by_knowledge
-    if not safe_candidates:
-        safe_candidates = broad_safe_candidates
-
-    blocked_ids = {exercise_id.lower() for exercise_id in state["blocked_exercise_ids"]}
-    if blocked_ids:
-        filtered_candidates = [
-            exercise
-            for exercise in safe_candidates
-            if exercise.exercise_id.lower() not in blocked_ids
-        ]
-        if filtered_candidates:
-            safe_candidates = filtered_candidates
 
     required_keywords = _required_coverage_keywords(constraints)
+    target_count = max(profile.availability.days_per_week * 4, 10)
     missing_required_coverage = any(
         not _has_matching_exercise(safe_candidates, keywords) for keywords in required_keywords
     )
-    if missing_required_coverage:
+    if missing_required_coverage or len(safe_candidates) < target_count:
         try:
             supplemental_candidates = await exercise_repo.list_exercises(limit=80, filters=None)
-            supplemental_candidates = [
-                exercise
-                for exercise in supplemental_candidates
-                if _exercise_matches_constraints(exercise, contraindications)
-            ]
-            supplemental_safe, supplemental_blocked = _apply_hard_safety_filter(
+            supplemental_safe, supplemental_blocked = _eligible_candidates(
                 supplemental_candidates,
-                resolved_constraints,
+                equipment=profile.equipment,
+                contraindications=contraindications,
+                resolved_constraints=resolved_constraints,
+                blocked_ids=blocked_ids,
             )
             blocked_by_knowledge = [*blocked_by_knowledge, *supplemental_blocked]
-            existing_ids = {exercise.exercise_id.lower() for exercise in safe_candidates}
-            required_pool = [
-                exercise
-                for exercise in supplemental_safe
-                if exercise.exercise_id.lower() not in blocked_ids
-            ]
-            for exercise in required_pool:
-                name_lower = exercise.name.lower()
-                if exercise.exercise_id.lower() in existing_ids:
-                    continue
-                if not any(
-                    any(keyword in name_lower for keyword in keywords)
-                    for keywords in required_keywords
-                ):
+            existing_ids = {exercise.exercise_id.strip().lower() for exercise in safe_candidates}
+            for exercise in supplemental_safe:
+                if exercise.exercise_id.strip().lower() in existing_ids:
                     continue
                 safe_candidates.append(exercise)
-                existing_ids.add(exercise.exercise_id.lower())
+                existing_ids.add(exercise.exercise_id.strip().lower())
         except Exception:
             pass
 
-    if len(safe_candidates) < 10:
-        extra_candidates = [
-            exercise
-            for exercise in candidates
-            if exercise.exercise_id.lower() not in blocked_ids and exercise not in safe_candidates
-        ]
-        safe_candidates = [*safe_candidates, *extra_candidates]
+    blocked_by_knowledge = list(
+        {item["exercise_id"].strip().lower(): item for item in blocked_by_knowledge}.values()
+    )
+    state["plan_context"]["knowledge_blocked_exercises"] = blocked_by_knowledge
+    state["plan_context"]["knowledge_filter_count"] = len(blocked_by_knowledge)
+    if not safe_candidates:
+        return await _selection_failed(
+            state,
+            "No eligible exercises remain after safety, equipment, and retry exclusions",
+        )
 
     output = await call_structured_llm(
         state,
@@ -724,7 +750,6 @@ async def run(state: AgentState) -> AgentState:
             exercise for exercise in safe_candidates if exercise.exercise_id.lower() in selected_set
         ]
     else:
-        target_count = max(profile.availability.days_per_week * 4, 10)
         selected = _build_diverse_selection(
             safe_candidates,
             min_count=target_count,
@@ -743,8 +768,7 @@ async def run(state: AgentState) -> AgentState:
     selected = _ensure_split_coverage(selected, safe_candidates, constraints)
 
     if not selected:
-        append_error(state, agent=agent, message="No exercises could be selected")
-        return state
+        return await _selection_failed(state, "No exercises could be selected")
 
     state["candidate_exercises"] = selected
     if output:

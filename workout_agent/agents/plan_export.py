@@ -5,11 +5,13 @@ from __future__ import annotations
 from uuid import uuid4
 
 from workout_agent.agents.common import log_agent_event
+from workout_agent.agents.risk_assessment import constraint_review_issues
 from workout_agent.core.state import AgentState, append_error
 from workout_agent.models.domain import (
     EvidenceSource,
     ResolvedConstraintSummary,
     SafetyAssessment,
+    SafetyIssue,
     WorkoutPlan,
 )
 
@@ -47,17 +49,38 @@ async def run(state: AgentState) -> AgentState:
 
     agent = "plan_export"
     await log_agent_event(state, agent=agent, event="started")
+    state["final_plan"] = None
 
     profile = state["user_profile"]
+    failure = None
     if profile is None:
-        append_error(state, agent=agent, message="User profile is missing")
+        failure = "User profile is missing"
+    elif not state["weekly_schedule"]:
+        failure = "Weekly schedule is missing"
+    elif any(
+        not week.days or any(not day.exercises for day in week.days)
+        for week in state["weekly_schedule"]
+    ):
+        failure = "Weekly schedule contains an empty training week or session"
+    if failure:
+        append_error(state, agent=agent, message=failure)
+        await log_agent_event(state, agent=agent, event="failed", payload={"message": failure})
         return state
 
-    if not state["weekly_schedule"]:
-        append_error(state, agent=agent, message="Weekly schedule is missing")
-        return state
-
-    safety_assessment = state["safety_assessment"] or SafetyAssessment()
+    safety_assessment = (state["safety_assessment"] or SafetyAssessment()).model_copy(deep=True)
+    for issue in constraint_review_issues(state):
+        if issue not in safety_assessment.issues:
+            safety_assessment.issues.append(issue)
+    if state["safety_assessment"] is None:
+        safety_assessment.issues.append(
+            SafetyIssue(
+                exercise_name="Plan-level review",
+                reason="The safety assessment was not completed.",
+                severity="high",
+                recommendation="Review this plan before use.",
+            )
+        )
+    state["safety_assessment"] = safety_assessment
     status = "approved"
     if safety_assessment.has_critical_issues:
         status = "needs_review"
@@ -87,7 +110,6 @@ async def run(state: AgentState) -> AgentState:
         },
     )
 
-    state["final_plan"] = final_plan
     plan_repo = state["runtime"]["workout_plan_repository"]
     try:
         await plan_repo.save_plan(final_plan)
@@ -98,6 +120,15 @@ async def run(state: AgentState) -> AgentState:
             message="Failed to persist final workout plan",
             details=str(exc),
         )
+        await log_agent_event(
+            state,
+            agent=agent,
+            event="failed",
+            payload={"message": "Failed to persist final workout plan"},
+        )
+        return state
+
+    state["final_plan"] = final_plan
 
     await log_agent_event(
         state,

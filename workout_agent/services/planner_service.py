@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from workout_agent.agents.common import log_agent_event
 from workout_agent.core.state import RuntimeDependencies, build_initial_state
 from workout_agent.models.api import GeneratePlanRequest, GeneratePlanResponse
 from workout_agent.models.domain import AgentError
@@ -24,6 +25,12 @@ class WorkoutPlannerService:
         try:
             final_state = await self._graph.ainvoke(state)
         except Exception as exc:  # pragma: no cover - catastrophic graph failures
+            await log_agent_event(
+                state,
+                agent="graph",
+                event="failed",
+                payload={"message": "Plan generation failed"},
+            )
             graph_error = AgentError(
                 agent="graph", message="Graph execution failed", details=str(exc)
             )

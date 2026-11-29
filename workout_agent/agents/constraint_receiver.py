@@ -231,20 +231,22 @@ async def run(state: AgentState) -> AgentState:
     matched_records = await repository.find_by_aliases_or_names(lookup_terms)
     resolved_constraints = _to_medical_constraints(matched_records)
 
-    resolved_ids = {constraint.condition_id for constraint in resolved_constraints}
     resolved_terms = {
         normalize_free_text(term)
-        for constraint in resolved_constraints
+        for record in matched_records
         for term in [
-            constraint.condition_id,
-            constraint.canonical_name,
-            *constraint.aliases,
+            record["condition_id"],
+            record["canonical_name"],
+            *record.get("aliases", []),
         ]
+        if normalize_free_text(term)
     }
+    # Extra lookup aliases are search aids, not additional user-reported conditions.
+    # Keep unmatched original text, including text our lookup normalizer cannot handle.
     unresolved_terms = [
         term
-        for term in lookup_terms
-        if term not in resolved_terms and term not in resolved_ids
+        for term in raw_terms
+        if not normalize_free_text(term) or normalize_free_text(term) not in resolved_terms
     ]
 
     state["constraints"] = normalized_constraints.model_copy(
@@ -268,8 +270,8 @@ async def run(state: AgentState) -> AgentState:
     risk_flags = list(normalization_output.unresolved_flags) if normalization_output else []
     if unresolved_terms:
         warning = (
-            "Some reported conditions were not found in the medical knowledge base and were "
-            "handled conservatively pending manual caution review."
+            "Some reported constraints were not matched directly in the medical knowledge base. "
+            "Manual review is required before using this plan."
         )
         state["plan_context"]["constraint_resolution_warning"] = warning
         state["plan_context"]["unresolved_constraints"] = unresolved_terms
@@ -285,7 +287,7 @@ async def run(state: AgentState) -> AgentState:
             "No reported constraints were resolved from the medical knowledge base. "
             "The plan should be treated with manual caution review."
         )
-        state["plan_context"]["unresolved_constraints"] = lookup_terms
+        state["plan_context"]["unresolved_constraints"] = raw_terms
         state["plan_context"]["risk_flags"] = unique_preserve_order(
             state["plan_context"].get("risk_flags", [])
             + ["manual_caution_required_for_unresolved_constraints"]
