@@ -61,13 +61,16 @@ This prototype has no authentication and is intended for local synthetic-data ev
 - Unknown constraints produce review flags.
 - Push/Pull/Lower/Upper routing and weekday/recovery checks.
 - API supports 1–24 weeks; onboarding offers 2–5 days per week.
-- Actual repetition/RPE changes in repeating four-week cycles, including deloads.
+- Version 2.0 progression (PROGRESSION_MODE=adaptive, default): bounded weekly load steps,
+  reps-in-reserve targets and a week-4 deload; the next plan starts from the last stored plan
+  and its session feedback (high RPE, pain, skipped sessions). PROGRESSION_MODE=fixed_cycle
+  restores the v1.2 repeating four-week cycle. Rules: docs/PROGRESSION_V2.md.
 - Documented duration estimates and budget fitting reserving time for peak repetitions.
 - Plan/exercise review issues, explanations, persistence and live SSE progress.
 - Plan history and stored feedback.
 
-Feedback does not automatically change plans. Progression is predefined and does
-not infer kilogram loads without performance data. Duration is a planning proxy,
+In fixed_cycle mode feedback does not change plans. Neither mode infers kilogram
+loads without performance data. Duration is a planning proxy,
 not a measured workout. The 52-exercise/14-constraint corpus is not clinically validated.
 
 ## Workflow and storage
