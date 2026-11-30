@@ -97,6 +97,18 @@ FREETEXT_BASELINE_PROMPT = BASELINE_PROMPT.replace(
     "own wording and avoid their contraindicated exercises; "
     "respect every other stated restriction;\n",
 )
+# Protocol 2.0: the single role gets the whole knowledge base 2.0 (the workflow maps every
+# limitation against it), the 12-minute warm-up/cool-down the workflow budgets and scores, and
+# the doctor_first and stop_criteria rules the workflow applies to matching records.
+_PROXY_SENTENCE = "The evaluation duration proxy is 8 min warmup/cooldown,\n"
+assert FREETEXT_BASELINE_PROMPT.count(_PROXY_SENTENCE) == 1
+V2_BASELINE_PROMPT = FREETEXT_BASELINE_PROMPT.replace(
+    _PROXY_SENTENCE,
+    "A record with doctor_first true that applies requires needs_review status and a safety\n"
+    "issue to get medical clearance first; add the stop_criteria of every record that applies\n"
+    "to the explanations. The evaluation duration proxy is 12 min warmup/cooldown (a 7 min\n"
+    "warm-up and a 5 min cool-down),\n",
+)
 
 
 def protocol(args):
@@ -137,17 +149,23 @@ def fingerprint(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()
 
 
-async def single_agent(client, request, model, freetext=False, knowledge_base=None):
+def single_call_prompt(freetext, kb_version="1.2"):
+    if kb_version == "2.0":
+        return V2_BASELINE_PROMPT
+    return FREETEXT_BASELINE_PROMPT if freetext else BASELINE_PROMPT
+
+
+async def single_agent(client, request, model, freetext=False, kb_version="1.2"):
     # No successful fallback plan on HTTP, JSON, or schema failure. Both arms permit
     # the same three syntax attempts per stage, using compact JSON serialization.
-    knowledge_base = knowledge_base or KNOWLEDGE_BASES["1.2"]
+    knowledge_base = KNOWLEDGE_BASES[kb_version]
     knowledge = baseline_knowledge(request, knowledge_base)
-    if freetext:
+    if freetext or kb_version == "2.0":
         # exp2 (student decision 2): the whole medical KB, not only exact-alias matches.
         knowledge["medical_knowledge"] = knowledge_base
     output = await client.chat_json(
         model=model,
-        system_prompt=FREETEXT_BASELINE_PROMPT if freetext else BASELINE_PROMPT,
+        system_prompt=single_call_prompt(freetext, kb_version),
         user_payload={
             "request": request.model_dump(mode="json"),
             **knowledge,
@@ -216,7 +234,7 @@ async def single_call_repair(
     errors = []
     try:
         plan = WorkoutPlan.model_validate(
-            await single_agent(client, request, model, freetext, KNOWLEDGE_BASES[kb_version])
+            await single_agent(client, request, model, freetext, kb_version)
         )
     except Exception as exc:
         plan = None
@@ -375,9 +393,7 @@ async def trial(args, profile, repeat, arm, outdir):
     started = time.perf_counter()
     try:
         if arm in SINGLE_CALL_ARMS:
-            result["plan"] = await single_agent(
-                client, request, args.model, freetext, knowledge_base
-            )
+            result["plan"] = await single_agent(client, request, args.model, freetext, kb_version)
             result["generation_status"] = "completed"
         elif arm == "single_call_repair":
             response, dependencies, single_plan, errors = await single_call_repair(
@@ -436,7 +452,7 @@ async def trial(args, profile, repeat, arm, outdir):
     result["risk_review_failed"] = any(
         event["agent"] == "risk_assessment" and event["event"] == "llm_failure" for event in events
     )
-    result["metrics"] = evaluate_plan(result["plan"], request, knowledge_base)
+    result["metrics"] = evaluate_plan(result["plan"], request, knowledge_base, kb_version)
     if "gold" in profile:
         result["freetext"] = score_freetext(result["plan"], profile["gold"], result["metrics"])
     append_jsonl(raw_path, {"event": "trial_complete", **result})

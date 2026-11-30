@@ -240,7 +240,7 @@ report; rows are grouped by model.
 
 ### Protocol 2.0 (knowledge base 2.0)
 
-`--protocol 2.0` turns on five changes together; without the flag, or with `--protocol 1.2`, the
+`--protocol 2.0` turns on six changes together; without the flag, or with `--protocol 1.2`, the
 runner behaves exactly as before (same role inputs, single-call prompt and schema, plans and manifest):
 
 - **Catalog constraint mapping.** The constraint receiver sends the model every knowledge-base record
@@ -258,9 +258,22 @@ runner behaves exactly as before (same role inputs, single-call prompt and schem
   `stop_criteria`.
 - **Warm-up (5–7 min) and cool-down (3–5 min)** blocks on every day (`warm_up`, `cool_down`); the time
   budget, the risk review and the duration metric count their upper bounds (12 min instead of 8).
+- **Adaptive progression** (`docs/PROGRESSION_V2.md`): bounded load steps with RPE 6 / 6.5 / 7 and a
+  week-4 deload. `--progression-mode fixed_cycle` keeps the 1.2 cycle under 2.0 (ablation); `adaptive`
+  with 1.2 is refused. Each trial starts with an empty plan history, so no feedback carries over.
 
 The manifest records `protocol_version: "2.0"` and `v2_options`; the corpus and the restriction
-metric use knowledge base 2.0. The single-call arms get knowledge base 2.0 but the same prompt.
+metric use knowledge base 2.0. The single-call arms (`single_call`, the call inside
+`single_call_repair`) get the same 2.0 rules on both profile sets: the whole knowledge base 2.0
+(the workflow maps limitations against all of it), the prompt `V2_BASELINE_PROMPT` with the
+12-minute warm-up/cool-down proxy and the doctor_first and stop_criteria rules. The duration metric
+counts 12 minutes for a 2.0 day without blocks, so a single-call plan is scored by the same rule as
+a workflow plan.
+
+Differences between arms under 2.0 that stay by design: the single call is not told the progression
+rule (as under 1.2, and the nine checks score only internal consistency); `workflow_no_repair` keeps the
+1.2 progression, because the adaptive step clamps are a repair; inside `single_call_repair` the
+constraint receiver has no answer to replay and takes the exact name/alias match.
 
 ```powershell
 # F01–F12 under protocol 2.0, all arms (export ANTHROPIC_API_KEY first)

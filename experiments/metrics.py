@@ -31,13 +31,20 @@ def weekday(value: str):
     return next((day for day in WEEKDAYS if text in {day, day[:3]}), None)
 
 
-def estimate_minutes(day) -> float:
-    """Declared proxy: 8 min warmup/cooldown, 1 min transitions, 4 sec/rep.
+# Warm-up plus cool-down of a day without explicit blocks: 8 min (1.2); under protocol 2.0 the
+# workflow's 7 + 5 min blocks, so a single-call plan is held to the same rule.
+BLOCK_SECONDS = {"1.2": 480, "2.0": 720}
+
+
+def estimate_minutes(day, protocol="1.2") -> float:
+    """Declared proxy: 8 min warmup/cooldown (12 under 2.0), 1 min transitions, 4 sec/rep.
 
     A protocol 2.0 day with explicit warm-up/cool-down blocks counts their upper bounds instead.
     """
     blocks = [block for block in (day.warm_up, day.cool_down) if block is not None]
-    overhead = sum(block.minutes_max * 60 for block in blocks) if blocks else 480
+    overhead = (
+        sum(block.minutes_max * 60 for block in blocks) if blocks else BLOCK_SECONDS[protocol]
+    )
     seconds = overhead + max(0, len(day.exercises) - 1) * 60
     for exercise in day.exercises:
         text = exercise.reps.strip().casefold().replace("–", "-").replace("—", "-")
@@ -57,7 +64,7 @@ def estimate_minutes(day) -> float:
     return math.ceil(seconds / 60 * 100) / 100
 
 
-def evaluate_plan(payload, request, knowledge_base=MEDICAL_CONSTRAINTS):
+def evaluate_plan(payload, request, knowledge_base=MEDICAL_CONSTRAINTS, protocol="1.2"):
     scores = {name: False for name in CHECKS}
     details = {
         "violations": [],
@@ -117,7 +124,7 @@ def evaluate_plan(payload, request, knowledge_base=MEDICAL_CONSTRAINTS):
         "needs_review",
         "failed",
     }
-    estimates = [estimate_minutes(day) for day in days]
+    estimates = [estimate_minutes(day, protocol) for day in days]
     scores["duration_within_budget"] = bool(days) and all(
         value <= availability.minutes_per_session + 0.01 for value in estimates
     )

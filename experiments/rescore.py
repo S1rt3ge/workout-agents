@@ -24,7 +24,8 @@ def main():
         raise ValueError("Rescore output must be a new directory to preserve evidence")
     destination.mkdir(parents=True)
     rows = [json.loads(line) for line in source.read_text(encoding="utf-8").splitlines()]
-    # A protocol 2.0 run is scored against knowledge base 2.0; every older run against 1.2.
+    # A protocol 2.0 run is scored against knowledge base 2.0 and its 12-minute warm-up and
+    # cool-down; every older run against 1.2.
     run_manifest = source.with_name("manifest.json")
     version = "1.2"
     if run_manifest.exists():
@@ -36,6 +37,7 @@ def main():
             row["plan"],
             GeneratePlanRequest.model_validate(row["request"]),
             KNOWLEDGE_BASES[version],
+            version,
         )
         append_jsonl(destination / "results.jsonl", row)
     manifest = {

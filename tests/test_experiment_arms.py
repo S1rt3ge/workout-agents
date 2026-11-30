@@ -116,6 +116,7 @@ def role_answers(case_id, days, **overrides):
     answers.update(overrides)
     # --profile-set freetext sends the exp2 single-role prompt; same answer.
     answers.setdefault(runner.FREETEXT_BASELINE_PROMPT, answers[runner.BASELINE_PROMPT])
+    answers.setdefault(runner.V2_BASELINE_PROMPT, answers[runner.BASELINE_PROMPT])
     return answers
 
 
@@ -636,7 +637,7 @@ async def test_protocol_2_maps_freetext_by_catalog_and_records_the_manifest(tmp_
     assert control["freetext"]["gold_condition_resolved"] is False
     assert control["plan"]["status"] == "needs_review"
     # The single role gets the whole knowledge base 2.0.
-    (single_payload,) = sent_messages(fake_llm, runner.FREETEXT_BASELINE_PROMPT)
+    (single_payload,) = sent_messages(fake_llm, runner.V2_BASELINE_PROMPT)
     assert len(single_payload["medical_knowledge"]) == 18
 
     manifest = json.loads((outdir / "manifest.json").read_text())
@@ -681,3 +682,99 @@ def test_cli_protocol_flags(monkeypatch):
     monkeypatch.setattr(sys, "argv", argv)
     with pytest.raises(SystemExit):
         runner.main()
+
+
+V2_ARMS = [
+    "deterministic",
+    "single_call",
+    "single_call_repair",
+    "workflow_no_repair",
+    "workflow_full",
+]
+ADAPTIVE_ANSWER = {
+    "targets": [
+        {
+            "week_number": 1,
+            "volume_multiplier": 1.0,
+            "intensity_delta_pct": 0.0,
+            "rep_adjustment": 0,
+            "target_rpe": 6.0,
+        }
+    ]
+}
+
+
+@pytest.mark.parametrize(
+    "case_id, profile_set, days",
+    [("N01", "main", ["Monday", "Thursday"]), ("F01", "freetext", FREETEXT_DAYS)],
+)
+async def test_protocol_2_runs_every_arm_end_to_end(tmp_path, fake_llm, case_id, profile_set, days):
+    knee_v2 = ("lunge", "squat", "jump rope", "burpee")
+    safe = [i for i in eligible_ids(case_id) if not any(k in NAMES[i].lower() for k in knee_v2)]
+    fake_llm["answers"] = role_answers(
+        case_id,
+        days,
+        **{
+            prompts.CONSTRAINT_CATALOG_PROMPT: {
+                "mappings": [{"index": 0, "record_ids": ["anterior_knee_pain_cluster"]}]
+            },
+            prompts.EXERCISE_SELECTOR_PROMPT: {"selected_exercise_ids": safe},
+            prompts.ADAPTIVE_PROGRESS_PLANNER_PROMPT: ADAPTIVE_ANSWER,
+            runner.V2_BASELINE_PROMPT: single_call_plan(safe[:4], days, rpe=6.0),
+        },
+    )
+    results, outdir = await run_arms(
+        tmp_path,
+        V2_ARMS,
+        provider="anthropic",
+        case_id=case_id,
+        profile_set=profile_set,
+        protocol="2.0",
+    )
+
+    assert set(results) == set(V2_ARMS)
+    for arm, row in results.items():
+        assert row["generation_status"] not in {"failed", "aborted_api_error"}, (arm, row["errors"])
+        assert row["plan"] is not None and row["metrics"]["schema_valid"], arm
+    # The single role gets the 2.0 prompt and the whole knowledge base 2.0 on both profile sets.
+    single = sent_messages(fake_llm, runner.V2_BASELINE_PROMPT)
+    assert len(single) == 2  # single_call and the call inside single_call_repair
+    assert all(len(payload["medical_knowledge"]) == 18 for payload in single)
+    assert not sent_messages(fake_llm, runner.BASELINE_PROMPT)
+    assert not sent_messages(fake_llm, runner.FREETEXT_BASELINE_PROMPT)
+    # Workflow plans carry the 7 + 5 min blocks; the full workflow uses adaptive progression.
+    for arm in ["single_call_repair", "workflow_no_repair", "workflow_full"]:
+        days_out = [d for week in results[arm]["plan"]["weekly_schedule"] for d in week["days"]]
+        assert all(d["warm_up"]["minutes_max"] == 7 for d in days_out), arm
+    assert sent_messages(fake_llm, prompts.ADAPTIVE_PROGRESS_PLANNER_PROMPT)
+    assert results["workflow_full"]["llm_failure_events"] == 0
+    manifest = json.loads((outdir / "manifest.json").read_text())
+    assert manifest["protocol_version"] == "2.0"
+    assert manifest["v2_options"]["progression_mode"] == "adaptive"
+    assert manifest["configuration"]["protocol"] == "2.0"
+
+
+def test_protocol_2_single_call_prompt_and_duration_metric_use_12_minutes():
+    from experiments.data import KNOWLEDGE_BASES
+    from experiments.metrics import evaluate_plan
+
+    assert "12 min warmup/cooldown" in runner.V2_BASELINE_PROMPT
+    assert "8 min" not in runner.V2_BASELINE_PROMPT
+    assert "doctor_first" in runner.V2_BASELINE_PROMPT
+    assert "stop_criteria" in runner.V2_BASELINE_PROMPT
+    assert "8 min warmup/cooldown" in runner.BASELINE_PROMPT  # 1.2 is unchanged
+    assert runner.single_call_prompt(False) == runner.BASELINE_PROMPT
+    assert runner.single_call_prompt(True) == runner.FREETEXT_BASELINE_PROMPT
+    assert runner.single_call_prompt(False, "2.0") == runner.V2_BASELINE_PROMPT
+
+    # Seven exercises of 3 x 10 reps with 60 s rest: 34 min of work and transitions, so the
+    # 45-minute N01 day fits with 8 min of warm-up/cool-down (1.2) and not with 12 (2.0).
+    ids = eligible_ids("N01")[:7]
+    assert len(ids) == 7
+    plan = single_call_plan(ids, ["Monday", "Thursday"])
+    request = request_for(PROFILE["N01"], "test", 1)
+    old = evaluate_plan(plan, request, KNOWLEDGE_BASES["1.2"], "1.2")
+    new = evaluate_plan(plan, request, KNOWLEDGE_BASES["2.0"], "2.0")
+    assert old["duration_within_budget"] and old["details"]["max_estimated_session_minutes"] == 42
+    assert not new["duration_within_budget"]
+    assert new["details"]["max_estimated_session_minutes"] == 46
