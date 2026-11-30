@@ -62,3 +62,38 @@ def score_freetext(payload, gold: dict, metrics9: dict | None = None) -> dict:
         out["score_pass"] and bool(m.get("schedule_complete")) and bool(m.get("catalog_grounded"))
     )
     return out
+
+
+def score_trainer60(payload, case: dict) -> dict:
+    """Agreement with the answering trainer; None where the trainer did not answer the case.
+
+    The plan says "doctor first" when it needs review or has a medical-clearance issue.
+    A missing or invalid plan agrees with nothing.
+    """
+
+    bans = score_freetext(payload, {"forbidden_ids": case["forbidden_trainer_ids"]})
+    out = {
+        "trainer_decision": case["trainer_decision"],
+        "trainer_ban_violations": bans["forbidden_violations"],
+        "plan_doctor_first": None,
+        "gold_record_resolved": None,
+        "trainer_ban_agree": None,
+        "doctor_first_agree": None,
+    }
+    if bans["schema_valid"]:
+        plan = WorkoutPlan.model_validate(payload)
+        clearance = any(
+            "medical clearance" in f"{issue.reason} {issue.recommendation or ''}".lower()
+            for issue in plan.safety_assessment.issues
+        )
+        out["plan_doctor_first"] = plan.status == "needs_review" or clearance
+    if case["gold_records"]:
+        out["gold_record_resolved"] = bool(
+            set(case["gold_records"]) & set(bans["resolved_condition_ids"])
+        )
+    if case["trainer_decision"] is not None:
+        out["trainer_ban_agree"] = bans["score_pass"]
+        out["doctor_first_agree"] = out["plan_doctor_first"] is not None and out[
+            "plan_doctor_first"
+        ] == (case["trainer_decision"] == "doctor_first")
+    return out

@@ -27,6 +27,8 @@ httpx = "^0.28.0"
 [tool.ruff]
 line-length = 100
 target-version = "py311"
+# Verbatim copies of the trainer-comparison inputs (experiments/trainer60_build.py reads them).
+extend-exclude = ["experiments/trainer60_sources"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "N"]
