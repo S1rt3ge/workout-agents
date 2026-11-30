@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Generic, TypeVar
+from typing import Annotated, Any, Generic, TypeVar
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from workout_agent.models.domain import EvidenceSource, MedicalConstraint
 
 T = TypeVar("T")
+ExerciseId = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
 
 
 class APIResponse(BaseModel, Generic[T]):
@@ -41,6 +42,11 @@ class PlanFeedbackRequest(BaseModel):
     completed: bool
     perceived_difficulty: int = Field(ge=1, le=5)
     notes: str | None = None
+    # Version 2.0 progression inputs (optional; older clients send none of them).
+    rpe: float | None = Field(default=None, ge=1.0, le=10.0)
+    pain: bool = False
+    painful_exercise_ids: list[ExerciseId] = Field(default_factory=list, max_length=20)
+    skipped_exercise_ids: list[ExerciseId] = Field(default_factory=list, max_length=20)
 
     model_config = ConfigDict(extra="forbid")
 

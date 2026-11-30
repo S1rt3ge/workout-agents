@@ -13,9 +13,19 @@ from workout_agent.agents.common import (
     strict_llm,
 )
 from workout_agent.agents.planning_rules import adjust_reps, annotate_duration
-from workout_agent.agents.prompts import PROGRESS_PLANNER_PROMPT
+from workout_agent.agents.progression_rules import (
+    ADAPTIVE,
+    MAX_STEP,
+    MIN_PROPOSED_RPE,
+    REP_STEP_CAP,
+    TIMED_STEP_SECONDS,
+    apply_step,
+    progression_mode,
+    week_rule,
+)
+from workout_agent.agents.prompts import ADAPTIVE_PROGRESS_PLANNER_PROMPT, PROGRESS_PLANNER_PROMPT
 from workout_agent.core.state import AgentState, append_error
-from workout_agent.models.domain import ProgressionTarget
+from workout_agent.models.domain import ProgressionTarget, WeekPlan
 
 
 class ProgressPlannerOutput(BaseModel):
@@ -39,6 +49,7 @@ async def run(state: AgentState) -> AgentState:
     agent = "progress_planner"
     state["progression_targets"] = []
     state["plan_context"].pop("llm_progression_suggestions", None)
+    state["plan_context"].pop("progression_metadata", None)
     await log_agent_event(state, agent=agent, event="started")
     profile = state["user_profile"]
     if profile is None:
@@ -54,6 +65,35 @@ async def run(state: AgentState) -> AgentState:
             state, agent=agent, message="Schedule weeks do not match the requested horizon"
         )
         return state
+
+    adaptive = progression_mode(state["runtime"]["settings"]) == ADAPTIVE and not strict_llm(state)
+    if adaptive:
+        history = state["plan_context"].get("training_history") or {}
+        start_step = int(history.get("start_step", 0))
+        rule_weeks = []
+        for week_number in expected:
+            step, rpe, deload = week_rule(start_step, week_number)
+            rule_weeks.append(
+                {"week_number": week_number, "max_step": step, "max_rpe": rpe, "deload": deload}
+            )
+        output = await call_structured_llm(
+            state,
+            agent=agent,
+            system_prompt=ADAPTIVE_PROGRESS_PLANNER_PROMPT,
+            payload={
+                "weeks": state["requested_weeks"],
+                "experience_level": profile.experience_level,
+                "minutes_per_session": profile.availability.minutes_per_session,
+                "training_history": history,
+                "rule_weeks": rule_weeks,
+                "baseline_schedule": schedule[0].model_dump(mode="python"),
+            },
+            output_model=ProgressPlannerOutput,
+            record_error_on_failure=False,
+        )
+        if output:
+            state["plan_context"]["llm_progression_suggestions"] = output.model_dump(mode="python")
+        return await _run_adaptive(state, schedule[0], start_step, history, output)
 
     output = await call_structured_llm(
         state,
@@ -159,6 +199,120 @@ async def run(state: AgentState) -> AgentState:
     state["plan_context"]["progression_policy"] = (
         "model_targets" if model_targets else "four_week_cycle_v1"
     )
+    await log_agent_event(
+        state, agent=agent, event="completed", payload={"target_count": len(targets)}
+    )
+    return state
+
+
+async def _run_adaptive(
+    state: AgentState,
+    baseline: WeekPlan,
+    start_step: int,
+    history: dict,
+    output: ProgressPlannerOutput | None,
+) -> AgentState:
+    """v2.0: bounded load steps from the carried-over start, deload, feedback adjustments."""
+
+    agent = "progress_planner"
+    if any(not day.exercises for day in baseline.days):
+        append_error(state, agent=agent, message="Baseline contains an empty training session")
+        return state
+    minutes = state["user_profile"].availability.minutes_per_session
+    painful_once = set(history.get("painful_once", []))
+    proposals = {target.week_number: target for target in (output.targets if output else [])}
+    weeks: list[WeekPlan] = []
+    targets: list[ProgressionTarget] = []
+    week_steps: list[int] = []
+    block_start = start_step
+    for week_number in range(1, state["requested_weeks"] + 1):
+        rule_step, rule_rpe, deload = week_rule(start_step, week_number)
+        first_of_block = (week_number - 1) % 4 == 0
+        step, rpe = rule_step, rule_rpe
+        proposal = proposals.get(week_number)
+        if proposal and not deload and not first_of_block and proposal.rep_adjustment is not None:
+            # A proposed step may slow the increase but never exceed the rule or go backwards.
+            step = max(week_steps[-1], min(rule_step, proposal.rep_adjustment))
+        if proposal and proposal.target_rpe is not None:
+            rpe = max(MIN_PROPOSED_RPE, min(rule_rpe, proposal.target_rpe))
+        if deload:
+            step = block_start
+        elif first_of_block:
+            block_start = step
+        week = baseline.model_copy(deep=True, update={"week_number": week_number})
+        held = []
+        for day in week.days:
+            day_step = step
+            while True:
+                trial = [item.model_copy() for item in day.exercises]
+                for item in trial:
+                    reduced = item.exercise_id.strip().lower() in painful_once
+                    if reduced:
+                        item.sets = max(1, item.sets - 1)
+                    apply_step(item, 0 if reduced else day_step, deload=deload)
+                    item.target_rpe = rpe
+                fitted = annotate_duration(day.model_copy(update={"exercises": trial}))
+                if fitted.estimated_duration_minutes <= minutes or day_step == 0:
+                    break
+                day_step -= 1
+            if day_step < step:
+                held.append(f"{day.day_name} held at step {day_step} by the time budget")
+            day.exercises = fitted.exercises
+            day.estimated_duration_minutes = fitted.estimated_duration_minutes
+            if not day.duration_estimate_note:
+                day.duration_estimate_note = fitted.duration_estimate_note
+            if day.estimated_duration_minutes > minutes:
+                append_error(
+                    state,
+                    agent=agent,
+                    message=f"Week {week_number} {day.day_name} exceeds the estimated time budget",
+                )
+            for item in day.exercises:
+                advice = (
+                    f"Keep about {10 - rpe:g} repetitions in reserve; stop the exercise on pain."
+                )
+                if item.exercise_id.strip().lower() in painful_once:
+                    advice += " Reported painful once: load reduced to the light baseline."
+                item.notes = f"{item.notes} {advice}" if item.notes else advice
+        weeks.append(week)
+        week_steps.append(step)
+        total_sets = sum(item.sets for day in week.days for item in day.exercises)
+        base_sets = sum(item.sets for day in weeks[0].days for item in day.exercises)
+        note = (
+            f"Week {week_number}{' (deload)' if deload else ''}: load step {step} of {MAX_STEP} "
+            f"(plan start step {start_step}, history rule '{history.get('rule', 'new_user')}'); "
+            f"+{min(step, REP_STEP_CAP)} repetitions or "
+            f"+{min(step, REP_STEP_CAP) * TIMED_STEP_SECONDS} s per timed bout versus the "
+            f"baseline; {total_sets} scheduled sets; target RPE {rpe:g} (about {10 - rpe:g} "
+            "repetitions in reserve). Stop an exercise on pain. No kilogram load is prescribed."
+        )
+        if deload:
+            note += " Deload: start step of the block with 60% of the sets (rounded up)."
+        if held:
+            note += " " + "; ".join(held) + "."
+        targets.append(
+            ProgressionTarget(
+                week_number=week_number,
+                volume_multiplier=total_sets / base_sets,
+                intensity_delta_pct=0.0,
+                load_adjustment_kg=None,
+                rep_adjustment=min(step, REP_STEP_CAP),
+                target_rpe=rpe,
+                deload=deload,
+                notes=note,
+            )
+        )
+
+    state["weekly_schedule"] = weeks
+    state["progression_targets"] = targets
+    state["plan_context"]["progression_policy"] = "adaptive_v2"
+    state["plan_context"]["progression_metadata"] = {
+        "progression_mode": ADAPTIVE,
+        "progression_rule": history.get("rule", "new_user"),
+        "progression_start_step": start_step,
+        "progression_week_steps": ",".join(str(step) for step in week_steps),
+        "feedback_removed_exercise_count": len(history.get("removed", [])),
+    }
     await log_agent_event(
         state, agent=agent, event="completed", payload={"target_count": len(targets)}
     )

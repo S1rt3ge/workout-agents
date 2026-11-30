@@ -200,6 +200,10 @@ async def add_plan_feedback(
         completed=request.completed,
         perceived_difficulty=request.perceived_difficulty,
         notes=request.notes,
+        rpe=request.rpe,
+        pain=request.pain,
+        painful_exercise_ids=request.painful_exercise_ids,
+        skipped_exercise_ids=request.skipped_exercise_ids,
     )
 
     return APIResponse[PlanFeedbackResponse](
