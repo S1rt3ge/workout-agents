@@ -94,6 +94,16 @@ async def run(state: AgentState) -> AgentState:
     for issue in [] if strict_llm(state) else constraint_review_issues(state):
         if issue not in safety_assessment.issues:
             safety_assessment.issues.append(issue)
+    # v2.0: an exercise reported painful in two sessions was removed; keep it visible.
+    for exercise_id in state["plan_context"].get("training_history", {}).get("removed", []):
+        safety_assessment.issues.append(
+            SafetyIssue(
+                exercise_name=exercise_id,
+                reason="Reported painful in two or more sessions; removed from this plan.",
+                severity="moderate",
+                recommendation="If the pain persists, consult a physician or physiotherapist.",
+            )
+        )
     if state["safety_assessment"] is None:
         safety_assessment.issues.append(
             SafetyIssue(
@@ -134,6 +144,7 @@ async def run(state: AgentState) -> AgentState:
             "error_count": len(state["errors"]),
             "blocked_exercise_count": len(state["blocked_exercise_ids"]),
             "resolved_constraint_count": len(state["resolved_constraints"]),
+            **state["plan_context"].get("progression_metadata", {}),
         },
     )
 

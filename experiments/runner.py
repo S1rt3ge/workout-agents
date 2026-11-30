@@ -111,6 +111,12 @@ def mapping(args):
     )
 
 
+def progression_mode(args):
+    return getattr(args, "progression_mode", None) or (
+        "adaptive" if protocol(args) == "2.0" else "fixed_cycle"
+    )
+
+
 def code_fingerprint():
     paths = [
         *ROOT.joinpath("workout_agent").rglob("*.py"),
@@ -202,7 +208,9 @@ class SingleCallReplay:
         return self.answers[self.stage]
 
 
-async def single_call_repair(client, request, model, freetext=False, kb_version="1.2"):
+async def single_call_repair(
+    client, request, model, freetext=False, kb_version="1.2", progression_mode="fixed_cycle"
+):
     """One model call, then the full workflow's deterministic rules on its answer."""
 
     errors = []
@@ -215,7 +223,9 @@ async def single_call_repair(client, request, model, freetext=False, kb_version=
         errors.append({"agent": "single_call", "message": f"{type(exc).__name__}: {exc}"})
     replay = SingleCallReplay(plan)
     # Catalog mapping has no single-call answer to replay, so it takes the exact fallback.
-    dependencies = runtime(replay, model=model, protocol=kb_version)
+    dependencies = runtime(
+        replay, model=model, protocol=kb_version, progression_mode=progression_mode
+    )
     service = WorkoutPlannerService(graph=build_workout_graph(), runtime_dependencies=dependencies)
     response = await service.generate_plan(request)
     return response, dependencies, plan, errors
@@ -346,6 +356,7 @@ async def trial(args, profile, repeat, arm, outdir):
         strict=arm == "workflow_no_repair",
         protocol=kb_version,
         constraint_mapping=mapping(args),
+        progression_mode=progression_mode(args),
     )
     result = {
         "trial_id": trial_id,
@@ -370,7 +381,7 @@ async def trial(args, profile, repeat, arm, outdir):
             result["generation_status"] = "completed"
         elif arm == "single_call_repair":
             response, dependencies, single_plan, errors = await single_call_repair(
-                client, request, args.model, freetext, kb_version
+                client, request, args.model, freetext, kb_version, progression_mode(args)
             )
             result["single_call_plan"] = (
                 single_plan.model_dump(mode="json") if single_plan else None
@@ -451,7 +462,8 @@ async def run(args):
     v2 = protocol(args) == "2.0"
     knowledge_base = KNOWLEDGE_BASES[protocol(args)]
     # Protocol 1.2 keeps the previous manifest exactly: no v2 keys at all.
-    hidden = {"output", "resume"} | (set() if v2 else {"protocol", "constraint_mapping"})
+    v2_keys = {"protocol", "constraint_mapping", "progression_mode"}
+    hidden = {"output", "resume"} | (set() if v2 else v2_keys)
     config = {key: value for key, value in vars(args).items() if key not in hidden}
     manifest = {
         "protocol_version": "2.0" if v2 else "1.2-exp2" if freetext else "1.1",
@@ -466,6 +478,7 @@ async def run(args):
             {
                 "v2_options": {
                     "constraint_mapping": mapping(args),
+                    "progression_mode": progression_mode(args),
                     "knowledge_base": "2.0",
                     "medical_record_count": len(knowledge_base),
                     "doctor_first_needs_review": True,
@@ -653,6 +666,11 @@ def main():
         choices=["exact", "catalog"],
         help="Default: catalog under --protocol 2.0, exact under 1.2",
     )
+    parser.add_argument(
+        "--progression-mode",
+        choices=["fixed_cycle", "adaptive"],
+        help="Default: adaptive under --protocol 2.0, fixed_cycle under 1.2",
+    )
     parser.add_argument("--profiles", help="Comma-separated predefined IDs, e.g. N01,S03 or F01")
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--weeks", type=int, choices=range(1, 25), help="Pilot override; report it")
@@ -672,6 +690,8 @@ def main():
         )
     if args.protocol == "1.2" and args.constraint_mapping == "catalog":
         parser.error("--constraint-mapping catalog requires --protocol 2.0")
+    if args.protocol == "1.2" and args.progression_mode == "adaptive":
+        parser.error("--progression-mode adaptive requires --protocol 2.0")
     if args.repeats < 1 or args.num_ctx < 1024 or args.num_predict < 1 or args.num_thread < 1:
         parser.error("repeats, num-predict and num-thread must be positive; num-ctx at least 1024")
     try:

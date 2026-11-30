@@ -154,6 +154,43 @@ Output schema:
 """.strip()
 
 
+ADAPTIVE_PROGRESS_PLANNER_PROMPT = """
+Propose weekly progression targets (version 2.0 adaptive mode) for the requested weeks.
+
+Guidelines:
+- rule_weeks gives, per week, the highest load step (max_step) and highest target RPE (max_rpe)
+  that the code allows, and whether the week is a deload. training_history explains where this
+  plan starts after the user's earlier plan and feedback.
+- A load step adds one repetition (or 5 seconds to a timed bout) per step to the baseline.
+  Return the proposed step of each week as rep_adjustment. The code keeps the first week of each
+  four-week block and every deload week at the rule, and accepts other steps only between the
+  previous week's step and max_step; a target_rpe is clamped between 5 and max_rpe.
+- Prefer 3-4 repetitions in reserve (RPE 6-7), a light start and gradual increase. Lower a step
+  when the history reports high effort or pain. Exercises are stopped on pain.
+- Never recommend a kg or percentage external-load increase: load_adjustment_kg is null and
+  intensity_delta_pct is 0.
+- Treat these as prototype planning assumptions, not clinically validated rules.
+
+Return valid JSON only.
+
+Output schema:
+{
+  "targets": [
+    {
+      "week_number": 1,
+      "volume_multiplier": 1.0,
+      "intensity_delta_pct": 0.0,
+      "load_adjustment_kg": null,
+      "rep_adjustment": 0,
+      "target_rpe": 6.0,
+      "deload": false,
+      "notes": "string"
+    }
+  ]
+}
+""".strip()
+
+
 RISK_ASSESSMENT_PROMPT = """
 You are a sports medicine physician reviewing a workout plan for safety.
 
