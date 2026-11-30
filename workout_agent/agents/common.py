@@ -22,6 +22,19 @@ def strict_llm(state: AgentState) -> bool:
     return bool(getattr(state["runtime"]["settings"], "strict_llm", False))
 
 
+def protocol_version(state: AgentState) -> str:
+    """'1.2' (default, reproduces earlier runs) or '2.0' (knowledge/constraint changes)."""
+
+    return str(getattr(state["runtime"]["settings"], "protocol_version", "1.2"))
+
+
+def constraint_mapping(state: AgentState) -> str:
+    """'exact' alias lookup, or 'catalog': the model maps limitations to record ids."""
+
+    configured = getattr(state["runtime"]["settings"], "constraint_mapping", None)
+    return configured or ("catalog" if protocol_version(state) == "2.0" else "exact")
+
+
 def unique_preserve_order(values: list[str]) -> list[str]:
     """Return de-duplicated list preserving first appearance order."""
 
