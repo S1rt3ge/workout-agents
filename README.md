@@ -151,6 +151,43 @@ results or describe disabled-model tests as LLM experiments. A one-week experime
 cannot establish long-term efficacy or adaptation. Adjacent evidence deliverables
 contain actual run records; no expected outcome is presented as a measurement.
 
+### Set-ups and model providers
+
+Without `--arms` the runner behaves as before: `--mode llm` runs `multi_agent` and
+`single_agent`, `--mode sanity` runs `deterministic`, against local Ollama.
+`--arms` picks any comma-separated subset of:
+
+| Arm | What it runs |
+| --- | --- |
+| `single_call` | One model call returning the whole plan, strictly validated (same as `single_agent`). |
+| `single_call_repair` | The same single call, then the real workflow replays its answer through every deterministic rule: eligibility filtering, selection repair, time fitting, fixed progression, status assessment. An unusable answer means every role takes its fallback. |
+| `workflow_no_repair` | The eight-role workflow using only model answers: no fallback, repair or risk retry. A missing or unusable answer fails the attempt and is recorded. |
+| `workflow_full` | The full workflow with fallbacks, repairs and retries (same as `multi_agent`). |
+| `deterministic` | The workflow with model calls disabled. |
+
+Provider: `--provider ollama|anthropic` (default: env `LLM_PROVIDER`, else `ollama`).
+For Anthropic, the key is read only from env `ANTHROPIC_API_KEY`; it is never logged.
+Optional env `ANTHROPIC_MODEL` (default `claude-sonnet-5-5`), `ANTHROPIC_VERSION`
+(default `2026-10-21`) and `ANTHROPIC_EFFORT` (default `high`), or the matching
+`--model`, `--anthropic-version` and `--anthropic-effort` flags.
+Requests send `thinking: {type: adaptive}` and `output_config.effort`, with
+`--num-predict` as `max_tokens`. The API rejects `temperature`, so none is sent, and
+the manifest records `temperature_settable: false`. Seed, context size and thread
+count apply to Ollama only. Each call logs input, output and thinking tokens, the stop
+reason and the wall time.
+
+```powershell
+# All four set-ups plus the control on local Ollama
+poetry run python -m experiments.runner --arms single_call,single_call_repair,workflow_no_repair,workflow_full,deterministic --model qwen2.5:1.5b --weeks 1 --repeats 1 --timeout 600 --num-ctx 32768 --num-predict 12288 --num-thread 8 --output results/setups-ollama
+
+# The same on Anthropic (export ANTHROPIC_API_KEY first)
+poetry run python -m experiments.runner --provider anthropic --arms single_call,single_call_repair,workflow_no_repair,workflow_full,deterministic --weeks 1 --repeats 1 --timeout 600 --num-predict 12288 --output results/setups-anthropic
+```
+
+The application uses the same switch: `LLM_PROVIDER=anthropic` together with
+`ANTHROPIC_API_KEY`, and optionally `ANTHROPIC_MODEL`, `ANTHROPIC_EFFORT` and
+`ANTHROPIC_MAX_TOKENS` (default 12288).
+
 ## Files and limits
 
 workout_agent/ contains application code; tests/ software checks; experiments/ the
