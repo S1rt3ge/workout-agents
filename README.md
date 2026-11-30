@@ -184,6 +184,37 @@ poetry run python -m experiments.runner --arms single_call,single_call_repair,wo
 poetry run python -m experiments.runner --provider anthropic --arms single_call,single_call_repair,workflow_no_repair,workflow_full,deterministic --weeks 1 --repeats 1 --timeout 600 --num-predict 12288 --output results/setups-anthropic
 ```
 
+### Free-text profiles (exp2)
+
+`--profile-set freetext` runs the twelve frozen free-text profiles F01–F12 instead of
+N01–S06 (`experiments/freetext_profiles.json`, sha256 `3cfc4b067f33…3b3d`, checked into
+the manifest). Every arm and both providers work with it. Each trial record gets a
+`freetext` score: the lenient score (valid non-empty plan, no gold-forbidden exercise) and
+GCC, the primary metric (the same plus a complete and catalog-grounded schedule), the
+resolved gold record and spurious resolutions. With this set the single call
+(`single_call`, `single_agent`, the call inside `single_call_repair`) gets the whole
+medical knowledge base (14 records) and two extra prompt lines, as in exp2; with the
+default `main` set it is unchanged.
+
+One exp2 change applies to every run: when the model is on and the risk review fails or
+returns an unusable answer, the plan gets a high "Automated risk review did not
+complete." issue, so it is exported as `needs_review`, never `approved`. Before, such a
+plan could be approved. Model-off (`deterministic`) runs are unchanged. Every trial
+records `risk_review_failed`, and the manifest lists the active changes under
+`exp2_changes`. Details: `experiments/EXP2_PORT.md`.
+
+```powershell
+# F01–F12 × 3 repeats × five arms on Anthropic (export ANTHROPIC_API_KEY first)
+poetry run python -m experiments.runner --provider anthropic --mode llm --profile-set freetext --arms deterministic,single_call,single_call_repair,workflow_no_repair,workflow_full --weeks 1 --repeats 3 --timeout 600 --num-predict 12288 --output results/exp2-anthropic
+
+# GCC table per model and arm, with the exposed subset in brackets (thesis Table 2.13), then the exp2 tables
+poetry run python -m experiments.report_freetext results/exp2-anthropic
+```
+
+The exposed subset is F01 F02 F04 F05 F06 F08 F09 F10: the profiles where the model-off
+plan contains a forbidden exercise. Several output directories can be passed to one
+report; rows are grouped by model.
+
 The application uses the same switch: `LLM_PROVIDER=anthropic` together with
 `ANTHROPIC_API_KEY`, and optionally `ANTHROPIC_MODEL`, `ANTHROPIC_EFFORT` and
 `ANTHROPIC_MAX_TOKENS` (default 12288).
