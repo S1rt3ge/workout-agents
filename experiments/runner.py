@@ -9,6 +9,8 @@ import json
 import os
 import platform
 import random
+import shutil
+import sys
 import time
 from datetime import UTC, datetime
 from importlib.metadata import version
@@ -16,7 +18,13 @@ from pathlib import Path
 
 import httpx
 
-from experiments.client import MeasuredAnthropic, MeasuredOllama, append_jsonl
+from experiments.client import (
+    MeasuredAnthropic,
+    MeasuredOllama,
+    append_jsonl,
+    raise_for_api_status,
+)
+from experiments.contaminated import ABORTED, is_contaminated, load_rows
 from experiments.data import (
     CATALOG,
     MEDICAL_CONSTRAINTS,
@@ -180,6 +188,93 @@ async def single_call_repair(client, request, model):
     return response, dependencies, plan, errors
 
 
+class RunAbortedError(RuntimeError):
+    """A fatal provider API error; the finished trials are written."""
+
+
+# Resume compares every run option except those that only pick trials. An option added after
+# the earlier run counts as its default, which is what that run used.
+RESUME_DEFAULTS = {"profile_set": "main", "protocol": "1.2"}
+RESUME_IGNORED = {"output", "resume", "profiles", "arms", "mode"}
+
+
+def resume_plan(args, source, planned, profiles, manifest):
+    """Which planned trials the earlier run already measured cleanly; refuse a different set-up."""
+
+    source = Path(source).expanduser().resolve()
+    results = source / "results.jsonl" if source.is_dir() else source
+    source_manifest_path = results.with_name("manifest.json")
+    source_manifest = None
+    if source_manifest_path.exists():
+        source_manifest = json.loads(source_manifest_path.read_text(encoding="utf-8"))
+        old, new = source_manifest["configuration"], manifest["configuration"]
+        differing = sorted(
+            key
+            for key in (set(old) | set(new)) - RESUME_IGNORED
+            if old.get(key, RESUME_DEFAULTS.get(key)) != new.get(key, RESUME_DEFAULTS.get(key))
+        )
+        for key in ("corpus_sha256", "freetext_gold_sha256"):
+            if source_manifest.get(key) != manifest.get(key):
+                differing.append(key)
+        if differing:
+            raise ValueError(f"Resume refused: {results} differs in {differing}")
+    rows = load_rows(results)
+    ids = [row["trial_id"] for row in rows]
+    if len(ids) != len(set(ids)):
+        raise ValueError(f"Resume refused: {results} has duplicate trial ids")
+    by_case = {profile["case_id"]: profile for profile in profiles}
+    reused = []
+    for row in rows:
+        if row["trial_id"] not in planned or is_contaminated(row):
+            continue
+        request = request_for(by_case[row["case_id"]], row["trial_id"], args.weeks)
+        if row["seed"] != args.seed + row["repeat"] or row["request"] != request.model_dump(
+            mode="json"
+        ):
+            raise ValueError(f"Resume refused: {row['trial_id']} had another request or seed")
+        reused.append(row)
+    reused_ids = {row["trial_id"] for row in reused}
+    old_code = (source_manifest or {}).get("code_sha256", {})
+    return reused, {
+        "source": str(results),
+        "source_fingerprint": (source_manifest or {}).get("fingerprint"),
+        "reused": sorted(reused_ids),
+        "rerun": sorted(set(planned) - reused_ids),
+        "contaminated_in_source": sorted(
+            row["trial_id"] for row in rows if row["trial_id"] in planned and is_contaminated(row)
+        ),
+        "source_rows_outside_this_run": sum(row["trial_id"] not in planned for row in rows),
+        # A merged results file has no raw/ beside it; its records are still complete.
+        "raw_logs_not_copied": sorted(
+            row["raw_path"] for row in reused if not (results.parent / row["raw_path"]).exists()
+        ),
+        "code_changed_since_source": sorted(
+            path
+            for path in set(old_code) | set(manifest["code_sha256"])
+            if old_code.get(path) != manifest["code_sha256"].get(path)
+        )
+        if source_manifest
+        else None,
+    }
+
+
+def seed_results(results_path, reused, source_dir, outdir):
+    """Copy the reused records' raw logs, then write the records in one atomic step."""
+
+    for row in reused:
+        if (source_dir / row["raw_path"]).exists():
+            shutil.copy2(source_dir / row["raw_path"], outdir / row["raw_path"])
+    temporary = results_path.with_suffix(".seeding")
+    temporary.write_text(
+        "".join(
+            json.dumps(row, ensure_ascii=False, allow_nan=False, default=str) + "\n"
+            for row in reused
+        ),
+        encoding="utf-8",
+    )
+    temporary.replace(results_path)
+
+
 def measured_client(args, raw_path, repeat):
     options = {
         "base_url": args.base_url,
@@ -262,6 +357,21 @@ async def trial(args, profile, repeat, arm, outdir):
         await client.aclose()
     result["calls"] = client.calls
     result["inference"] = client.summary()
+    # The provider's own error answer for every refused call, next to the role errors.
+    result["errors"].extend(
+        {
+            "agent": call["stage"],
+            "message": call["error"],
+            "http_status": call["http_status"],
+            "api_error": call["api_error"],
+        }
+        for call in client.calls
+        if "api_error" in call
+    )
+    if client.fatal_error is not None:
+        # Not a result of the arm: the run stops here and --resume reruns this trial.
+        result["generation_status"] = ABORTED
+        result["api_error"] = {"http_status": client.fatal_error.status, **client.fatal_error.error}
     events = dependencies["session_log_repository"].events
     result["events"] = events
     result["llm_skipped_stages"] = sum(event["event"] == "llm_skipped" for event in events)
@@ -290,7 +400,7 @@ async def run(args):
             raise ValueError(f"Unknown arms: {sorted(unknown)}; choose from {ARMS}")
     else:
         arms = ["deterministic"] if args.mode == "sanity" else ["multi_agent", "single_agent"]
-    config = {key: value for key, value in vars(args).items() if key not in {"output"}}
+    config = {key: value for key, value in vars(args).items() if key not in {"output", "resume"}}
     manifest = {
         "protocol_version": "1.1",
         "configuration": config,
@@ -300,6 +410,16 @@ async def run(args):
         "arms": arms,
     }
     signature = fingerprint(manifest)
+    planned = {
+        f"{profile['case_id']}-r{repeat}-{arm}"
+        for profile in profiles
+        for repeat in range(1, args.repeats + 1)
+        for arm in arms
+    }
+    resume = getattr(args, "resume", None)
+    reused, resume_info = [], None
+    if resume:
+        reused, resume_info = resume_plan(args, resume, planned, profiles, manifest)
     manifest_path = outdir / "manifest.json"
     if manifest_path.exists():
         previous = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -322,7 +442,7 @@ async def run(args):
                 response = await http.get(f"{args.base_url.rstrip('/')}/v1/models/{args.model}")
                 if response.status_code == 404:
                     raise ValueError(f"Requested model {args.model!r} not found")
-                response.raise_for_status()
+                raise_for_api_status(response)
                 metadata["anthropic_model"] = response.json()
                 metadata["anthropic_messages_url"] = (
                     args.base_url.rstrip("/") + ANTHROPIC_MESSAGES_PATH
@@ -337,7 +457,7 @@ async def run(args):
         elif uses_model:
             async with httpx.AsyncClient(timeout=30) as http:
                 response = await http.get(args.base_url.rstrip("/") + "/api/tags")
-                response.raise_for_status()
+                raise_for_api_status(response)
                 metadata["ollama_tags"] = response.json()
                 names = [row["name"] for row in response.json().get("models", [])]
                 if args.model not in names:
@@ -348,7 +468,15 @@ async def run(args):
                 if response.is_success:
                     metadata["ollama_version"] = response.json()
         manifest_path.write_text(
-            json.dumps({**manifest, "fingerprint": signature, "environment": metadata}, indent=2),
+            json.dumps(
+                {
+                    **manifest,
+                    "fingerprint": signature,
+                    "environment": metadata,
+                    **({"resume": resume_info} if resume else {}),
+                },
+                indent=2,
+            ),
             encoding="utf-8",
         )
         (outdir / "corpus.json").write_text(
@@ -358,14 +486,17 @@ async def run(args):
             encoding="utf-8",
         )
     results_path = outdir / "results.jsonl"
+    if resume and not results_path.exists():
+        seed_results(results_path, reused, Path(resume_info["source"]).parent, outdir)
     results = []
     if results_path.exists():
         # A killed write is detectable: never silently discard a malformed checkpoint.
-        results = [
-            json.loads(line)
-            for line in results_path.read_text(encoding="utf-8").splitlines()
-            if line.strip()
-        ]
+        results = load_rows(results_path)
+    if contaminated := [row["trial_id"] for row in results if is_contaminated(row)]:
+        raise ValueError(
+            f"Resume refused: {len(contaminated)} trials in {results_path} got provider API "
+            f"errors; rerun them with --resume {outdir} --output <new directory>"
+        )
     done = {row["trial_id"] for row in results}
     jobs = [(profile, repeat) for profile in profiles for repeat in range(1, args.repeats + 1)]
     rng = random.Random(args.seed)
@@ -382,6 +513,14 @@ async def run(args):
             append_jsonl(results_path, result)
             results.append(result)
             write_report(outdir, results, expected=len(jobs) * len(arms))
+            if result["generation_status"] == ABORTED:
+                error = result["api_error"]
+                raise RunAbortedError(
+                    f"{trial_id} got HTTP {error['http_status']} {error.get('type')}: "
+                    f"{error.get('message')}. {len(results)} trials are in {results_path}; "
+                    f"no further trials were started. Continue later with "
+                    f"--resume {outdir} --output <new directory>."
+                )
             print(
                 f"Completed {trial_id}: {result['generation_status']}; "
                 f"checks={result['metrics']['passed_checks']}/9; "
@@ -410,6 +549,11 @@ def main():
         "--anthropic-effort", default=os.environ.get("ANTHROPIC_EFFORT", ANTHROPIC_EFFORT)
     )
     parser.add_argument("--output", required=True)
+    parser.add_argument(
+        "--resume",
+        help="Earlier output directory or results.jsonl: reuse its trials without provider API "
+        "errors, rerun the rest into --output (a new directory)",
+    )
     parser.add_argument("--base-url", help="Default: 127.0.0.1:11434 (ollama) or the Anthropic API")
     parser.add_argument(
         "--model", help="Default: qwen2.5:0.5b (ollama) or env ANTHROPIC_MODEL (anthropic)"
@@ -433,7 +577,11 @@ def main():
         )
     if args.repeats < 1 or args.num_ctx < 1024 or args.num_predict < 1 or args.num_thread < 1:
         parser.error("repeats, num-predict and num-thread must be positive; num-ctx at least 1024")
-    asyncio.run(run(args))
+    try:
+        asyncio.run(run(args))
+    except RunAbortedError as exc:
+        print(f"ABORTED on a provider API error: {exc}", file=sys.stderr, flush=True)
+        sys.exit(3)
 
 
 if __name__ == "__main__":
