@@ -215,11 +215,13 @@ class MemoryEvents:
             self.client.stage = event["agent"]
 
 
-def runtime(client, *, model, deterministic=False):
+def runtime(client, *, model, deterministic=False, strict=False):
     return {
         "settings": SimpleNamespace(
             max_risk_retries=2,
             disable_llm_calls=deterministic,
+            # strict: each role uses only its model answer (no fallback, repair or retry).
+            strict_llm=strict,
             ollama_dev_model=model,
             ollama_eval_model=model,
             use_vector_search=False,

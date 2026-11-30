@@ -1,4 +1,4 @@
-"""Ollama instrumentation with durable raw request/response logs."""
+"""Ollama and Anthropic instrumentation with durable raw request/response logs."""
 
 from __future__ import annotations
 
@@ -7,6 +7,12 @@ import time
 from datetime import UTC, datetime
 from pathlib import Path
 
+from workout_agent.services.anthropic_client import (
+    ANTHROPIC_MESSAGES_PATH,
+    anthropic_headers,
+    messages_payload,
+    response_text,
+)
 from workout_agent.services.ollama_client import OllamaClient
 
 
@@ -17,10 +23,22 @@ def append_jsonl(path: Path, record):
 
 
 class MeasuredOllama(OllamaClient):
+    chat_path = "/api/chat"
+
     def __init__(
-        self, *, base_url, timeout, raw_path, seed, temperature, num_ctx, num_predict, num_thread=8
+        self,
+        *,
+        base_url,
+        timeout,
+        raw_path,
+        seed,
+        temperature,
+        num_ctx,
+        num_predict,
+        num_thread=8,
+        headers=None,
     ):
-        super().__init__(base_url, timeout)
+        super().__init__(base_url, timeout, headers=headers)
         self.raw_path = Path(raw_path)
         self.seed = seed
         self.temperature = temperature
@@ -54,10 +72,10 @@ class MeasuredOllama(OllamaClient):
                 last_error = exc
         raise ValueError(f"Unable to parse JSON after 3 attempts: {last_error}")
 
-    async def chat(self, *, model, system_prompt, user_prompt, temperature=0.2):
+    def _payload(self, model, system_prompt, user_prompt):
         # Force identical sampling configuration in both arms. Existing workflow stage
         # defaults must not silently override the registered experiment settings.
-        payload = {
+        return {
             "model": model,
             "stream": False,
             "format": "json",
@@ -74,6 +92,23 @@ class MeasuredOllama(OllamaClient):
                 "num_thread": self.num_thread,
             },
         }
+
+    @staticmethod
+    def _usage(result):
+        return {
+            "prompt_tokens": result.get("prompt_eval_count"),
+            "output_tokens": result.get("eval_count"),
+            "server_total_duration_ns": result.get("total_duration"),
+            "load_duration_ns": result.get("load_duration"),
+            "done_reason": result.get("done_reason"),
+        }
+
+    @staticmethod
+    def _content(result):
+        return result.get("message", {}).get("content", "")
+
+    async def chat(self, *, model, system_prompt, user_prompt, temperature=0.2):
+        payload = self._payload(model, system_prompt, user_prompt)
         call = {
             "call_index": len(self.calls) + 1,
             "stage": self.stage,
@@ -83,18 +118,11 @@ class MeasuredOllama(OllamaClient):
         append_jsonl(self.raw_path, {**call, "event": "request", "request": payload})
         started = time.perf_counter()
         try:
-            response = await self._client.post("/api/chat", json=payload)
+            response = await self._client.post(self.chat_path, json=payload)
             call["http_status"] = response.status_code
             response.raise_for_status()
             result = response.json()
-            call.update(
-                success=True,
-                prompt_tokens=result.get("prompt_eval_count"),
-                output_tokens=result.get("eval_count"),
-                server_total_duration_ns=result.get("total_duration"),
-                load_duration_ns=result.get("load_duration"),
-                done_reason=result.get("done_reason"),
-            )
+            call.update(success=True, **self._usage(result))
             append_jsonl(
                 self.raw_path,
                 {
@@ -104,7 +132,7 @@ class MeasuredOllama(OllamaClient):
                     "wall_seconds": time.perf_counter() - started,
                 },
             )
-            return result.get("message", {}).get("content", "")
+            return self._content(result)
         except Exception as exc:
             call.update(success=False, error=f"{type(exc).__name__}: {exc}")
             append_jsonl(
@@ -129,4 +157,49 @@ class MeasuredOllama(OllamaClient):
             "generation_token_limit_hits": sum(
                 row.get("done_reason") == "length" for row in self.calls
             ),
+        }
+
+
+class MeasuredAnthropic(MeasuredOllama):
+    """Same logging, attempts and summary; only the Messages API transport differs.
+
+    The API key travels in the client headers and is never part of a logged payload.
+    temperature, seed, num_ctx and num_thread are not sent: the API rejects temperature
+    and has no equivalent for the others. num_predict becomes max_tokens.
+    """
+
+    chat_path = ANTHROPIC_MESSAGES_PATH
+
+    def __init__(self, *, api_key, version, effort, **kwargs):
+        super().__init__(headers=anthropic_headers(api_key, version), **kwargs)
+        self.effort = effort
+
+    def _payload(self, model, system_prompt, user_prompt):
+        return messages_payload(
+            model=model,
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            max_tokens=self.num_predict,
+            effort=self.effort,
+        )
+
+    @staticmethod
+    def _usage(result):
+        usage = result.get("usage") or {}
+        stop_reason = result.get("stop_reason")
+        return {
+            "prompt_tokens": usage.get("input_tokens"),
+            "output_tokens": usage.get("output_tokens"),
+            "thinking_tokens": (usage.get("output_tokens_details") or {}).get("thinking_tokens"),
+            "stop_reason": stop_reason,
+            # summary() counts done_reason == "length" as an output-ceiling hit.
+            "done_reason": "length" if stop_reason == "max_tokens" else stop_reason,
+        }
+
+    _content = staticmethod(response_text)
+
+    def summary(self):
+        return {
+            **super().summary(),
+            "thinking_tokens": sum(row.get("thinking_tokens") or 0 for row in self.calls),
         }

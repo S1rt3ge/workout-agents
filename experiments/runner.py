@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import hashlib
 import json
+import os
 import platform
 import random
 import time
@@ -15,7 +16,7 @@ from pathlib import Path
 
 import httpx
 
-from experiments.client import MeasuredOllama, append_jsonl
+from experiments.client import MeasuredAnthropic, MeasuredOllama, append_jsonl
 from experiments.data import (
     CATALOG,
     MEDICAL_CONSTRAINTS,
@@ -26,11 +27,36 @@ from experiments.data import (
 )
 from experiments.metrics import evaluate_plan
 from experiments.report import write_report
+from workout_agent.agents.common import unique_preserve_order
+from workout_agent.core.config import (
+    ANTHROPIC_BASE_URL,
+    ANTHROPIC_EFFORT,
+    ANTHROPIC_MODEL,
+    ANTHROPIC_VERSION,
+)
 from workout_agent.models.domain import WorkoutPlan
+from workout_agent.services.anthropic_client import (
+    ANTHROPIC_MESSAGES_PATH,
+    anthropic_api_key,
+    anthropic_headers,
+)
 from workout_agent.services.planner_service import WorkoutPlannerService
 from workout_agent.services.workout_graph import build_workout_graph
 
 ROOT = Path(__file__).resolve().parents[1]
+# single_agent/multi_agent are the registered v1.1 arms; single_call and workflow_full
+# are the same treatments under the set-up names.
+SINGLE_CALL_ARMS = {"single_agent", "single_call"}
+ARMS = [
+    "deterministic",
+    "multi_agent",
+    "single_agent",
+    "single_call",
+    "single_call_repair",
+    "workflow_no_repair",
+    "workflow_full",
+]
+DEFAULT_BASE_URLS = {"ollama": "http://127.0.0.1:11434", "anthropic": ANTHROPIC_BASE_URL}
 BASELINE_PROMPT = """You are a single-agent workout planning system being evaluated on
 synthetic profiles. Generate one complete WorkoutPlan JSON object matching the provided
 schema, with every requested week and training day explicitly present. Use only exercise
@@ -88,23 +114,106 @@ async def single_agent(client, request, model):
     return WorkoutPlan.model_validate(output).model_dump(mode="json")
 
 
+class SingleCallReplay:
+    """Answers each workflow role from one single-call plan; it makes no model calls.
+
+    Running the real graph with this client applies exactly the workflow's own
+    deterministic rules (eligibility filtering, selection repair, time fitting, fixed
+    progression, status assessment) to the single call's answer. A role the plan says
+    nothing about, or every role when the answer was unusable, takes the workflow's
+    fallback, as it would after a failed model call.
+    """
+
+    def __init__(self, plan: WorkoutPlan | None):
+        self.stage = None
+        self.answers = {}
+        if plan is None:
+            return
+        first_week = plan.weekly_schedule[0].days if plan.weekly_schedule else []
+        self.answers = {
+            "exercise_selector": {
+                "selected_exercise_ids": unique_preserve_order(
+                    [
+                        exercise.exercise_id
+                        for week in plan.weekly_schedule
+                        for day in week.days
+                        for exercise in day.exercises
+                    ]
+                )
+            },
+            "schedule_maker": {
+                "day_templates": [
+                    day.model_dump(
+                        mode="json", include={"day_name", "focus", "recovery_hours_after_day"}
+                    )
+                    for day in first_week
+                ]
+            },
+            "progress_planner": {
+                "targets": [target.model_dump(mode="json") for target in plan.progression_targets]
+            },
+            "risk_assessment": plan.safety_assessment.model_dump(mode="json"),
+            "explainability": {
+                "explanations": [item.model_dump(mode="json") for item in plan.explanations]
+            },
+        }
+
+    async def chat_json(self, **_):
+        if self.stage not in self.answers:
+            raise ValueError(f"The single-call answer has no usable content for {self.stage}")
+        return self.answers[self.stage]
+
+
+async def single_call_repair(client, request, model):
+    """One model call, then the full workflow's deterministic rules on its answer."""
+
+    errors = []
+    try:
+        plan = WorkoutPlan.model_validate(await single_agent(client, request, model))
+    except Exception as exc:
+        plan = None
+        errors.append({"agent": "single_call", "message": f"{type(exc).__name__}: {exc}"})
+    replay = SingleCallReplay(plan)
+    dependencies = runtime(replay, model=model)
+    service = WorkoutPlannerService(graph=build_workout_graph(), runtime_dependencies=dependencies)
+    response = await service.generate_plan(request)
+    return response, dependencies, plan, errors
+
+
+def measured_client(args, raw_path, repeat):
+    options = {
+        "base_url": args.base_url,
+        "timeout": args.timeout,
+        "raw_path": raw_path,
+        "seed": args.seed + repeat,
+        "temperature": args.temperature,
+        "num_ctx": args.num_ctx,
+        "num_predict": args.num_predict,
+        "num_thread": args.num_thread,
+    }
+    if args.provider == "anthropic":
+        return MeasuredAnthropic(
+            api_key=anthropic_api_key(),
+            version=args.anthropic_version,
+            effort=args.anthropic_effort,
+            **options,
+        )
+    return MeasuredOllama(**options)
+
+
 async def trial(args, profile, repeat, arm, outdir):
     trial_id = f"{profile['case_id']}-r{repeat}-{arm}"
     attempt = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
     raw_relative = f"raw/{trial_id}-{attempt}.jsonl"
     raw_path = outdir / raw_relative
     request = request_for(profile, trial_id, args.weeks)
-    client = MeasuredOllama(
-        base_url=args.base_url,
-        timeout=args.timeout,
-        raw_path=raw_path,
-        seed=args.seed + repeat,
-        temperature=args.temperature,
-        num_ctx=args.num_ctx,
-        num_predict=args.num_predict,
-        num_thread=args.num_thread,
+    client = measured_client(args, raw_path, repeat)
+    dependencies = runtime(
+        client,
+        model=args.model,
+        deterministic=arm == "deterministic",
+        strict=arm == "workflow_no_repair",
     )
-    dependencies = runtime(client, model=args.model, deterministic=arm == "deterministic")
     result = {
         "trial_id": trial_id,
         "case_id": profile["case_id"],
@@ -121,9 +230,22 @@ async def trial(args, profile, repeat, arm, outdir):
     append_jsonl(raw_path, {"event": "trial_start", **result})
     started = time.perf_counter()
     try:
-        if arm == "single_agent":
+        if arm in SINGLE_CALL_ARMS:
             result["plan"] = await single_agent(client, request, args.model)
             result["generation_status"] = "completed"
+        elif arm == "single_call_repair":
+            response, dependencies, single_plan, errors = await single_call_repair(
+                client, request, args.model
+            )
+            result["single_call_plan"] = (
+                single_plan.model_dump(mode="json") if single_plan else None
+            )
+            result["plan"] = response.plan.model_dump(mode="json") if response.plan else None
+            result["errors"] = [
+                *errors,
+                *(error.model_dump(mode="json") for error in response.errors),
+            ]
+            result["generation_status"] = response.status
         else:
             service = WorkoutPlannerService(
                 graph=build_workout_graph(), runtime_dependencies=dependencies
@@ -162,7 +284,12 @@ async def run(args):
     profiles = [p for p in PROFILES if p["case_id"] in wanted]
     if wanted != {p["case_id"] for p in profiles}:
         raise ValueError(f"Unknown case IDs: {wanted - {p['case_id'] for p in profiles}}")
-    arms = ["deterministic"] if args.mode == "sanity" else ["multi_agent", "single_agent"]
+    if args.arms:
+        arms = args.arms.split(",")
+        if unknown := set(arms) - set(ARMS):
+            raise ValueError(f"Unknown arms: {sorted(unknown)}; choose from {ARMS}")
+    else:
+        arms = ["deterministic"] if args.mode == "sanity" else ["multi_agent", "single_agent"]
     config = {key: value for key, value in vars(args).items() if key not in {"output"}}
     manifest = {
         "protocol_version": "1.1",
@@ -187,7 +314,27 @@ async def run(args):
             "platform": platform.platform(),
             "packages": {pkg: version(pkg) for pkg in ["langgraph", "pydantic", "httpx"]},
         }
-        if args.mode == "llm":
+        uses_model = any(arm != "deterministic" for arm in arms)
+        if uses_model and args.provider == "anthropic":
+            # The key stays in request headers only; it is never written to the manifest.
+            headers = anthropic_headers(anthropic_api_key(), args.anthropic_version)
+            async with httpx.AsyncClient(timeout=30, headers=headers) as http:
+                response = await http.get(f"{args.base_url.rstrip('/')}/v1/models/{args.model}")
+                if response.status_code == 404:
+                    raise ValueError(f"Requested model {args.model!r} not found")
+                response.raise_for_status()
+                metadata["anthropic_model"] = response.json()
+                metadata["anthropic_messages_url"] = (
+                    args.base_url.rstrip("/") + ANTHROPIC_MESSAGES_PATH
+                )
+                # --temperature is recorded in configuration but never sent to this API.
+                metadata["temperature_settable"] = False
+                metadata["anthropic_request_options"] = {
+                    "thinking": {"type": "adaptive"},
+                    "output_config": {"effort": args.anthropic_effort},
+                    "max_tokens": args.num_predict,
+                }
+        elif uses_model:
             async with httpx.AsyncClient(timeout=30) as http:
                 response = await http.get(args.base_url.rstrip("/") + "/api/tags")
                 response.raise_for_status()
@@ -249,9 +396,24 @@ async def run(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mode", choices=["sanity", "llm"], default="sanity")
+    parser.add_argument("--arms", help=f"Comma-separated arms overriding --mode: {','.join(ARMS)}")
+    parser.add_argument(
+        "--provider",
+        choices=["ollama", "anthropic"],
+        default=os.environ.get("LLM_PROVIDER", "ollama"),
+        help="Default: env LLM_PROVIDER, else ollama. anthropic reads env ANTHROPIC_API_KEY.",
+    )
+    parser.add_argument(
+        "--anthropic-version", default=os.environ.get("ANTHROPIC_VERSION", ANTHROPIC_VERSION)
+    )
+    parser.add_argument(
+        "--anthropic-effort", default=os.environ.get("ANTHROPIC_EFFORT", ANTHROPIC_EFFORT)
+    )
     parser.add_argument("--output", required=True)
-    parser.add_argument("--base-url", default="http://127.0.0.1:11434")
-    parser.add_argument("--model", default="qwen2.5:0.5b")
+    parser.add_argument("--base-url", help="Default: 127.0.0.1:11434 (ollama) or the Anthropic API")
+    parser.add_argument(
+        "--model", help="Default: qwen2.5:0.5b (ollama) or env ANTHROPIC_MODEL (anthropic)"
+    )
     parser.add_argument("--profiles", help="Comma-separated predefined IDs, e.g. N01,S03")
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--weeks", type=int, choices=range(1, 25), help="Pilot override; report it")
@@ -262,6 +424,13 @@ def main():
     parser.add_argument("--num-predict", type=int, default=12288)
     parser.add_argument("--num-thread", type=int, default=8)
     args = parser.parse_args()
+    args.base_url = args.base_url or DEFAULT_BASE_URLS[args.provider]
+    if args.model is None:
+        args.model = (
+            os.environ.get("ANTHROPIC_MODEL", ANTHROPIC_MODEL)
+            if args.provider == "anthropic"
+            else "qwen2.5:0.5b"
+        )
     if args.repeats < 1 or args.num_ctx < 1024 or args.num_predict < 1 or args.num_thread < 1:
         parser.error("repeats, num-predict and num-thread must be positive; num-ctx at least 1024")
     asyncio.run(run(args))
