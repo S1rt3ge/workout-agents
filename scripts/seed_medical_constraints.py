@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import re
 import sys
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
@@ -42,7 +43,7 @@ def _with_search_terms(document: dict[str, Any]) -> dict[str, Any]:
 def _source(
     *,
     title: str,
-    url: str,
+    url: str | None,
     year: int,
     issuing_body: str,
     source_type: str,
@@ -606,6 +607,388 @@ MEDICAL_CONSTRAINTS: list[dict[str, Any]] = [
 ]
 
 
+# ---------------------------------------------------------------------------------------
+# Knowledge base 2.0 (protocol 2.0). MEDICAL_CONSTRAINTS above stays the frozen 1.2 base.
+# Every change and source is listed in KB_CHANGES.md with a "verify" column.
+# ---------------------------------------------------------------------------------------
+
+DIABETES_ADA = _source(
+    title="Physical Activity/Exercise and Diabetes: A Position Statement of the American Diabetes Association",
+    url=None,
+    year=2016,
+    issuing_body="American Diabetes Association",
+    source_type="professional_guideline",
+    recommendation_strength="moderate",
+    clinical_scope_note="Supports foot checks, suitable footwear and caution with weight-bearing load when foot sensation is reduced.",
+)
+
+KNEE_OA_NICE = _source(
+    title="Osteoarthritis in over 16s: diagnosis and management (NG226)",
+    url=None,
+    year=2022,
+    issuing_body="NICE",
+    source_type="government_guideline",
+    recommendation_strength="high",
+    clinical_scope_note="Supports therapeutic exercise as core treatment, adjusted to symptoms.",
+)
+
+KNEE_OA_ACR = _source(
+    title="2019 American College of Rheumatology/Arthritis Foundation Guideline for the Management of Osteoarthritis of the Hand, Hip, and Knee",
+    url=None,
+    year=2020,
+    issuing_body="American College of Rheumatology / Arthritis Foundation",
+    source_type="professional_guideline",
+    recommendation_strength="high",
+    clinical_scope_note="Supports exercise for knee osteoarthritis with load adapted to pain.",
+)
+
+ACL_CPG = _source(
+    title="Knee Ligament Sprain Guidelines Revision 2017: Using the Evidence to Guide Physical Therapist Practice",
+    url=None,
+    year=2017,
+    issuing_body="JOSPT/APTA",
+    source_type="professional_guideline",
+    recommendation_strength="high",
+    clinical_scope_note="Supports criterion-based progression after ACL reconstruction, guided by the rehabilitation team.",
+)
+
+DISC_NASS = _source(
+    title="Diagnosis and Treatment of Lumbar Disc Herniation with Radiculopathy",
+    url=None,
+    year=2012,
+    issuing_body="North American Spine Society",
+    source_type="professional_guideline",
+    recommendation_strength="moderate",
+    clinical_scope_note="Supports conservative, symptom-guided activity for lumbar disc herniation and urgent referral for red flags.",
+)
+
+_LOW_BACK_RED_FLAG = (
+    "Get urgent medical help for numbness in the groin or problems controlling the bladder or bowel."
+)
+
+# Changed fields per existing record; every other field is copied from the 1.2 record.
+_V2_UPDATES: dict[str, dict[str, Any]] = {
+    "shoulder_pain_overhead_restriction": {
+        "contraindicated_exercise_keywords": ["overhead", "lateral raise", "pull-up", "lat pulldown"],
+        "stop_criteria": [
+            "Stop the exercise if shoulder pain becomes sharp or keeps rising during the set.",
+            "Reduce the load if pain lasts into the next day or wakes you at night.",
+            "See a doctor if the arm becomes numb, tingles or loses strength.",
+        ],
+    },
+    "lower_back_pain": {
+        "contraindicated_exercise_keywords": [
+            "deadlift",
+            "kettlebell swing",
+            "rowing ergometer",
+            "bent-over row",
+        ],
+        "stop_criteria": [
+            "Stop if back pain becomes sharp or spreads into the leg.",
+            "Stop and see a doctor if a leg becomes numb or weak.",
+            _LOW_BACK_RED_FLAG,
+        ],
+    },
+    "anterior_knee_pain_cluster": {
+        "contraindicated_exercise_keywords": [
+            "lunge",
+            "bulgarian split squat",
+            "barbell back squat",
+            "goblet squat",
+            "jump rope",
+            "burpee",
+        ],
+        "stop_criteria": [
+            "Stop if knee pain becomes sharp during the movement.",
+            "Reduce the range or the load if the knee hurts more the next morning.",
+            "See a doctor if the knee swells, locks or gives way.",
+        ],
+    },
+    "ankle_instability": {
+        "contraindicated_exercise_keywords": ["jump rope", "walking lunge", "burpee"],
+        "stop_criteria": [
+            "Stop if the ankle gives way or pain becomes sharp.",
+            "Stop if the ankle swells after training.",
+            "See a doctor if you cannot put weight on the foot.",
+        ],
+    },
+    "hamstring_strain": {
+        "contraindicated_exercise_keywords": [
+            "romanian deadlift",
+            "kettlebell swing",
+            "standing hamstring stretch",
+            "stationary bike intervals",
+            "jump rope",
+            "burpee",
+            "leg curl",
+        ],
+        "doctor_first": True,
+        "stop_criteria": [
+            "Stop at any sudden pain or pulling feeling at the back of the thigh.",
+            "Reduce the load if the thigh hurts more the next day.",
+            "See a doctor if new bruising or swelling appears.",
+        ],
+    },
+    "elbow_tendinopathy": {
+        "contraindicated_exercise_keywords": [
+            "pull-up",
+            "farmer carry",
+            "romanian deadlift",
+            "barbell bent-over row",
+            "kettlebell swing",
+        ],
+        "stop_criteria": [
+            "Stop if elbow pain becomes sharp while gripping.",
+            "Reduce the load if the elbow hurts more the next morning.",
+            "See a doctor if the hand becomes numb or grip strength drops.",
+        ],
+    },
+    "hypertension": {
+        "contraindicated_exercise_keywords": ["burpee"],
+        "stop_criteria": [
+            "Do not hold your breath; breathe out on the effort.",
+            "End each set two or three repetitions before failure.",
+            "Stop if you feel dizzy or get a headache, chest pain or blurred vision.",
+            "Do not train on a day your blood pressure is much higher than usual.",
+        ],
+    },
+    "obesity_deconditioning": {
+        "contraindicated_exercise_keywords": [
+            "burpee",
+            "jump rope",
+            "mountain climber",
+            "kettlebell swing",
+            "stationary bike intervals",
+        ],
+        "stop_criteria": [
+            "Stop if you feel chest pain or pressure.",
+            "Slow down if you are too short of breath to speak in short sentences.",
+            "Stop if you feel dizzy or faint.",
+            "See a doctor before training if you get short of breath on stairs or during light activity.",
+        ],
+    },
+    "postpartum_early_phase": {
+        "contraindicated_exercise_keywords": [
+            "plank",
+            "burpee",
+            "jump rope",
+            "kettlebell swing",
+            "mountain climber",
+            "stationary bike intervals",
+        ],
+        "doctor_first": True,
+        "stop_criteria": [
+            "Stop if you have vaginal bleeding or pain.",
+            "Stop if you feel heaviness in the pelvis or leak urine.",
+            "Stop if a bulge appears along the middle of the belly.",
+        ],
+    },
+    "hernia_breath_holding_restriction": {
+        "contraindicated_exercise_keywords": ["farmer carry", "plank"],
+        "stop_criteria": [
+            "Stop if a bulge appears or grows in the groin or belly.",
+            "Stop if you feel pain at the hernia site.",
+            "Get urgent medical help if a bulge becomes painful and does not go back in.",
+        ],
+    },
+    "gi_reflux_restriction": {
+        "contraindicated_exercise_keywords": ["burpee", "mountain climber", "plank"],
+        "stop_criteria": [
+            "Stop if heartburn or a burning chest starts during exercise.",
+            "Get urgent help if chest pain spreads to the arm or jaw or comes with breathlessness.",
+        ],
+    },
+    "gi_ibs_symptom_flare": {
+        "contraindicated_exercise_keywords": [
+            "burpee",
+            "stationary bike intervals",
+            "jump rope",
+            "plank",
+            "mountain climber",
+        ],
+        "stop_criteria": [
+            "Stop and rest if cramps or urgent bowel symptoms start.",
+            "See a doctor if you see blood in the stool.",
+        ],
+    },
+    "hip_impingement_symptom_cluster": {
+        "contraindicated_exercise_keywords": [
+            "barbell back squat",
+            "goblet squat",
+            "walking lunge",
+            "single-leg glute bridge",
+        ],
+        "stop_criteria": [
+            "Stop if you feel a sharp pinch at the front of the hip.",
+            "Reduce the depth if the hip hurts more the next day.",
+            "See a doctor if the hip locks or gives way.",
+        ],
+    },
+    "neck_pain": {
+        "contraindicated_exercise_keywords": [
+            "overhead press",
+            "barbell back squat",
+            "deadlift",
+            "barbell bent-over row",
+        ],
+        "stop_criteria": [
+            "Stop if pain spreads into the arm or the hand tingles or goes numb.",
+            "Stop and see a doctor if you feel dizzy or get headaches or vision changes.",
+            "Stop if neck pain becomes sharp when you turn your head.",
+        ],
+    },
+}
+
+_NEW_RECORDS_V2: list[dict[str, Any]] = [
+    {
+        "condition_id": "type2_diabetes_reduced_foot_sensation",
+        "canonical_name": "Type 2 diabetes with reduced foot sensation",
+        "aliases": [
+            "diabetic neuropathy",
+            "diabetic peripheral neuropathy",
+            "diabetic foot",
+            "type 2 diabetes with neuropathy",
+            "numb feet from diabetes",
+        ],
+        "condition_type": "chronic_condition",
+        "affected_body_parts": ["feet", "peripheral nerves"],
+        "movement_restrictions": [
+            "repeated impact on insensitive feet",
+            "long weight-bearing sessions without foot checks",
+            "high-intensity work before medical review",
+        ],
+        "safe_alternatives": [
+            "cycling",
+            "seated or machine-based resistance training",
+            "walking in suitable footwear if the feet are checked",
+        ],
+        "contraindicated_exercise_keywords": ["jump rope", "burpee"],
+        "training_notes": "Foot sensation should be assessed by a doctor before training; this record modifies exercise and does not manage diabetes.",
+        "risk_level": "high",
+        "evidence_level": "guideline_based",
+        "sources": [DIABETES_ADA],
+        "doctor_first": True,
+        "stop_criteria": [
+            "Check your feet before and after each session; stop and see a doctor if you find a blister, cut or red area.",
+            "Stop if you feel shaky, sweaty or confused, and take fast-acting sugar.",
+            "Stop if you get chest pain or unusual breathlessness.",
+        ],
+    },
+    {
+        "condition_id": "knee_osteoarthritis",
+        "canonical_name": "Knee osteoarthritis",
+        "aliases": [
+            "knee osteoarthritis",
+            "osteoarthritis of the knee",
+            "knee arthritis",
+            "arthritic knee",
+            "knee oa",
+        ],
+        "condition_type": "chronic_condition",
+        "affected_body_parts": ["knee"],
+        "movement_restrictions": [
+            "repetitive jumping",
+            "deep loaded knee flexion when it increases pain",
+            "running when it increases pain",
+        ],
+        "safe_alternatives": [
+            "cycling",
+            "machine-based quadriceps strengthening in a comfortable range",
+            "walking at a tolerated pace",
+        ],
+        "contraindicated_exercise_keywords": [
+            "jump rope",
+            "burpee",
+            "barbell back squat",
+            "goblet squat",
+        ],
+        "training_notes": "Exercise is a core treatment for knee osteoarthritis; load is adjusted to pain, not avoided.",
+        "risk_level": "moderate",
+        "evidence_level": "guideline_based",
+        "sources": [KNEE_OA_NICE, KNEE_OA_ACR],
+        "stop_criteria": [
+            "Stop if knee pain is clearly worse than at the start of the session.",
+            "Reduce the load if pain or swelling is worse the next day.",
+            "See a doctor if the knee becomes hot, red or very swollen.",
+        ],
+    },
+    {
+        "condition_id": "acl_reconstruction",
+        "canonical_name": "After anterior cruciate ligament (ACL) reconstruction",
+        "aliases": [
+            "acl reconstruction",
+            "anterior cruciate ligament reconstruction",
+            "acl surgery",
+            "reconstructed acl",
+            "after acl surgery",
+        ],
+        "condition_type": "injury",
+        "affected_body_parts": ["knee"],
+        "movement_restrictions": [
+            "uncontrolled landing",
+            "rapid cutting and pivoting",
+            "maximal lower-body loading before clearance",
+        ],
+        "safe_alternatives": [
+            "machine-based lower-body strengthening",
+            "cycling",
+            "controlled single-leg balance work",
+        ],
+        "contraindicated_exercise_keywords": ["jump rope", "burpee"],
+        "training_notes": "Progression after ACL reconstruction follows the rehabilitation team's criteria; this record only restricts exercise selection.",
+        "risk_level": "high",
+        "evidence_level": "guideline_based",
+        "sources": [ACL_CPG],
+        "doctor_first": True,
+        "stop_criteria": [
+            "Stop if the knee gives way or feels unstable.",
+            "Stop if the knee swells after training.",
+            "Stop and contact your surgeon or physiotherapist if knee pain is sharp or new.",
+        ],
+    },
+    {
+        "condition_id": "lumbar_disc_herniation",
+        "canonical_name": "Lumbar disc herniation",
+        "aliases": [
+            "lumbar disc herniation",
+            "herniated disc",
+            "herniated lumbar disc",
+            "slipped disc",
+            "bulging disc",
+            "disc prolapse",
+        ],
+        "condition_type": "pain_condition",
+        "affected_body_parts": ["lower back", "lumbar spine"],
+        "movement_restrictions": [
+            "loaded forward bending",
+            "rapid trunk twisting",
+            "maximal pulls from the floor",
+        ],
+        "safe_alternatives": [
+            "walking",
+            "supported machine-based training",
+            "core stability work with neutral spine",
+        ],
+        "contraindicated_exercise_keywords": ["deadlift", "kettlebell swing", "bent-over row"],
+        "training_notes": "Symptom-guided conservative training; leg symptoms and red flags take priority over the plan.",
+        "risk_level": "high",
+        "evidence_level": "guideline_based",
+        "sources": [DISC_NASS, NICE_LBP],
+        "stop_criteria": [
+            "Stop if pain spreads down the leg or gets worse below the knee.",
+            "Stop and see a doctor if a leg or foot becomes numb or weak.",
+            _LOW_BACK_RED_FLAG,
+        ],
+    },
+]
+
+MEDICAL_CONSTRAINTS_V2: list[dict[str, Any]] = [
+    {**deepcopy(record), **_V2_UPDATES[record["condition_id"]]} for record in MEDICAL_CONSTRAINTS
+] + _NEW_RECORDS_V2
+
+KNOWLEDGE_BASES = {"1.2": MEDICAL_CONSTRAINTS, "2.0": MEDICAL_CONSTRAINTS_V2}
+
+
 async def main() -> None:
     settings = get_settings()
     client = AsyncIOMotorClient(settings.mongodb_uri)
@@ -619,7 +1002,8 @@ async def main() -> None:
         await collection.create_index("condition_id", unique=True)
         await collection.create_index("search_terms")
 
-        for raw_document in MEDICAL_CONSTRAINTS:
+        # The knowledge base follows PROTOCOL_VERSION (1.2 default, 2.0 for the new records).
+        for raw_document in KNOWLEDGE_BASES[settings.protocol_version]:
             document = _with_search_terms(raw_document)
             existing = await collection.find_one(
                 {"condition_id": document["condition_id"]},
@@ -636,10 +1020,8 @@ async def main() -> None:
                 skipped += 1
                 continue
 
-            await collection.update_one(
-                {"condition_id": document["condition_id"]},
-                {"$set": document},
-            )
+            # Replace, not $set: switching 2.0 -> 1.2 must drop doctor_first/stop_criteria.
+            await collection.replace_one({"condition_id": document["condition_id"]}, document)
             updated += 1
     finally:
         client.close()
