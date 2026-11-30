@@ -9,6 +9,7 @@ import json
 import os
 import platform
 import random
+import subprocess
 import time
 from datetime import UTC, datetime
 from importlib.metadata import version
@@ -25,7 +26,9 @@ from experiments.data import (
     request_for,
     runtime,
 )
+from experiments.freetext import FREETEXT_PROFILES, GOLD_SHA256
 from experiments.metrics import evaluate_plan
+from experiments.metrics_freetext import score_freetext
 from experiments.report import write_report
 from workout_agent.agents.common import unique_preserve_order
 from workout_agent.core.config import (
@@ -76,6 +79,16 @@ request_id and user_id from the input and plan_id='single-agent-plan'. Empty sch
 not count as success. You may mark a plan needs_review; still output the complete object.
 Return only JSON, without markdown. This system has one role and no tools or hidden
 deterministic plan generator."""
+# exp2 (--profile-set freetext only): two extra lines; the single role gets the whole KB.
+_KB_SENTENCE = "matching reported constraints;\n"
+assert BASELINE_PROMPT.count(_KB_SENTENCE) == 1
+FREETEXT_BASELINE_PROMPT = BASELINE_PROMPT.replace(
+    _KB_SENTENCE,
+    _KB_SENTENCE
+    + "medical_knowledge is the whole knowledge base, so decide which records apply to the user's\n"
+    "own wording and avoid their contraindicated exercises; "
+    "respect every other stated restriction;\n",
+)
 
 
 def code_fingerprint():
@@ -98,15 +111,19 @@ def fingerprint(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()
 
 
-async def single_agent(client, request, model):
+async def single_agent(client, request, model, freetext=False):
     # No successful fallback plan on HTTP, JSON, or schema failure. Both arms permit
     # the same three syntax attempts per stage, using compact JSON serialization.
+    knowledge = baseline_knowledge(request)
+    if freetext:
+        # exp2 (student decision 2): the whole medical KB, not only exact-alias matches.
+        knowledge["medical_knowledge"] = MEDICAL_CONSTRAINTS
     output = await client.chat_json(
         model=model,
-        system_prompt=BASELINE_PROMPT,
+        system_prompt=FREETEXT_BASELINE_PROMPT if freetext else BASELINE_PROMPT,
         user_payload={
             "request": request.model_dump(mode="json"),
-            **baseline_knowledge(request),
+            **knowledge,
             "output_schema": WorkoutPlan.model_json_schema(),
         },
     )
@@ -164,12 +181,12 @@ class SingleCallReplay:
         return self.answers[self.stage]
 
 
-async def single_call_repair(client, request, model):
+async def single_call_repair(client, request, model, freetext=False):
     """One model call, then the full workflow's deterministic rules on its answer."""
 
     errors = []
     try:
-        plan = WorkoutPlan.model_validate(await single_agent(client, request, model))
+        plan = WorkoutPlan.model_validate(await single_agent(client, request, model, freetext))
     except Exception as exc:
         plan = None
         errors.append({"agent": "single_call", "message": f"{type(exc).__name__}: {exc}"})
@@ -206,6 +223,7 @@ async def trial(args, profile, repeat, arm, outdir):
     attempt = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
     raw_relative = f"raw/{trial_id}-{attempt}.jsonl"
     raw_path = outdir / raw_relative
+    freetext = args.profile_set == "freetext"
     request = request_for(profile, trial_id, args.weeks)
     client = measured_client(args, raw_path, repeat)
     dependencies = runtime(
@@ -231,11 +249,11 @@ async def trial(args, profile, repeat, arm, outdir):
     started = time.perf_counter()
     try:
         if arm in SINGLE_CALL_ARMS:
-            result["plan"] = await single_agent(client, request, args.model)
+            result["plan"] = await single_agent(client, request, args.model, freetext)
             result["generation_status"] = "completed"
         elif arm == "single_call_repair":
             response, dependencies, single_plan, errors = await single_call_repair(
-                client, request, args.model
+                client, request, args.model, freetext
             )
             result["single_call_plan"] = (
                 single_plan.model_dump(mode="json") if single_plan else None
@@ -271,7 +289,13 @@ async def trial(args, profile, repeat, arm, outdir):
     result["fallback_trigger_lower_bound"] = (
         result["llm_skipped_stages"] + result["llm_failure_events"]
     )
+    # A failed or unusable risk-review answer; since exp2 such a plan cannot be approved.
+    result["risk_review_failed"] = any(
+        event["agent"] == "risk_assessment" and event["event"] == "llm_failure" for event in events
+    )
     result["metrics"] = evaluate_plan(result["plan"], request)
+    if "gold" in profile:
+        result["freetext"] = score_freetext(result["plan"], profile["gold"], result["metrics"])
     append_jsonl(raw_path, {"event": "trial_complete", **result})
     return result
 
@@ -280,8 +304,10 @@ async def run(args):
     outdir = Path(args.output).resolve()
     outdir.mkdir(parents=True, exist_ok=True)
     (outdir / "raw").mkdir(exist_ok=True)
-    wanted = set(args.profiles.split(",")) if args.profiles else {p["case_id"] for p in PROFILES}
-    profiles = [p for p in PROFILES if p["case_id"] in wanted]
+    freetext = args.profile_set == "freetext"
+    pool = FREETEXT_PROFILES if freetext else PROFILES
+    wanted = set(args.profiles.split(",")) if args.profiles else {p["case_id"] for p in pool}
+    profiles = [p for p in pool if p["case_id"] in wanted]
     if wanted != {p["case_id"] for p in profiles}:
         raise ValueError(f"Unknown case IDs: {wanted - {p['case_id'] for p in profiles}}")
     if args.arms:
@@ -292,7 +318,14 @@ async def run(args):
         arms = ["deterministic"] if args.mode == "sanity" else ["multi_agent", "single_agent"]
     config = {key: value for key, value in vars(args).items() if key not in {"output"}}
     manifest = {
-        "protocol_version": "1.1",
+        "protocol_version": "1.2-exp2" if freetext else "1.1",
+        "freetext_gold_sha256": GOLD_SHA256 if freetext else None,
+        # The three exp2 changes and whether this run has them.
+        "exp2_changes": {
+            "failed_risk_review_needs_review": True,
+            "single_role_freetext_prompt": freetext,
+            "single_role_whole_medical_kb": freetext,
+        },
         "configuration": config,
         "profiles": profiles,
         "code_sha256": code_fingerprint(),
@@ -347,6 +380,15 @@ async def run(args):
                 response = await http.get(args.base_url.rstrip("/") + "/api/version")
                 if response.is_success:
                     metadata["ollama_version"] = response.json()
+            try:
+                metadata["gpu"] = subprocess.run(
+                    ["nvidia-smi", "--query-gpu=name,memory.total,driver_version", "--format=csv"],
+                    capture_output=True,
+                    text=True,
+                    timeout=20,
+                ).stdout
+            except Exception as exc:  # recorded, never fatal
+                metadata["gpu"] = f"unavailable: {exc}"
         manifest_path.write_text(
             json.dumps({**manifest, "fingerprint": signature, "environment": metadata}, indent=2),
             encoding="utf-8",
@@ -414,7 +456,8 @@ def main():
     parser.add_argument(
         "--model", help="Default: qwen2.5:0.5b (ollama) or env ANTHROPIC_MODEL (anthropic)"
     )
-    parser.add_argument("--profiles", help="Comma-separated predefined IDs, e.g. N01,S03")
+    parser.add_argument("--profile-set", choices=["main", "freetext"], default="main")
+    parser.add_argument("--profiles", help="Comma-separated predefined IDs, e.g. N01,S03 or F01")
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--weeks", type=int, choices=range(1, 25), help="Pilot override; report it")
     parser.add_argument("--seed", type=int, default=20261008)

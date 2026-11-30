@@ -155,16 +155,11 @@ class RiskAssessmentOutput(BaseModel):
 
 
 def _safe_fallback_assessment(state: AgentState) -> RiskAssessmentOutput:
-    validated = [
-        prescription.exercise_name
-        for week in state["weekly_schedule"]
-        for day in week.days
-        for prescription in day.exercises
-    ]
+    # A skipped or failed review validated nothing; do not claim it did.
     return RiskAssessmentOutput(
         has_critical_issues=False,
         issues=[],
-        validated_exercises=validated,
+        validated_exercises=[],
         overall_safety_score=0.85,
     )
 
@@ -305,6 +300,7 @@ async def run(state: AgentState) -> AgentState:
         record_error_on_failure=False,
     )
 
+    review_failed = llm_output is None and not state["runtime"]["settings"].disable_llm_calls
     if llm_output is None:
         llm_output = _safe_fallback_assessment(state)
 
@@ -320,6 +316,17 @@ async def run(state: AgentState) -> AgentState:
         ]
     )
     llm_issues = llm_output.issues if llm_output else []
+    if review_failed:
+        # Every model call failed or returned an unusable review: never export "approved".
+        llm_issues = [
+            *llm_issues,
+            SafetyIssue(
+                exercise_name="Plan-level review",
+                reason="Automated risk review did not complete.",
+                severity="high",
+                recommendation="Review this plan before use.",
+            ),
+        ]
 
     merged_issues: list[SafetyIssue] = []
     seen_keys: set[tuple[str, str, str]] = set()
