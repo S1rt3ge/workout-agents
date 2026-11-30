@@ -184,6 +184,26 @@ poetry run python -m experiments.runner --arms single_call,single_call_repair,wo
 poetry run python -m experiments.runner --provider anthropic --arms single_call,single_call_repair,workflow_no_repair,workflow_full,deterministic --weeks 1 --repeats 1 --timeout 600 --num-predict 12288 --output results/setups-anthropic
 ```
 
+### Provider API errors and resume
+
+Every refused model call records its HTTP status and the provider's error body (type,
+message, request_id; never headers or the key) in the raw log, the call record, the trial's
+`errors` and its `llm_failure` events. HTTP 400 (for example "You have reached your specified
+API usage limits"), 401, 403 and 404 end the run: the current trial is written with
+`generation_status: aborted_api_error`, no further call or trial starts, and the runner exits
+with code 3. 429 and 5xx (529 overloaded) are retried up to five tries, honouring
+`retry-after` (else 2, 4, 8, 16 s; at most 300 s), then end the run the same way. The wait is
+recorded as `retry_wait_seconds` and is included in the trial latency.
+
+`--resume DIR_OR_RESULTS_JSONL --output NEW_DIR` reuses every trial of the earlier run with no
+provider error (no 4xx/5xx answer, not aborted) and reruns the rest with the same trial ids,
+seeds and order. The earlier run must have the same configuration (checked against its
+manifest when one is beside the results file) and the same requests. `manifest.json` of the
+new directory lists `resume.reused`, `resume.rerun` and `resume.contaminated_in_source`.
+Restarting an output directory that contains such trials is refused.
+`python -m experiments.contaminated RESULTS.jsonl [--write-clean OUT.jsonl]` lists the
+affected trials per arm.
+
 ### Free-text profiles (exp2)
 
 `--profile-set freetext` runs the twelve frozen free-text profiles F01–F12 instead of
