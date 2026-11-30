@@ -134,7 +134,9 @@ def write_report(outdir: Path, rows, expected):
         )
     if flat:
         with (outdir / "trials.csv").open("w", newline="", encoding="utf-8") as file:
-            writer = csv.DictWriter(file, fieldnames=list(flat[0]))
+            # Resumed runs mix older trials without newer inference fields: use every key.
+            fieldnames = list(dict.fromkeys(key for row in flat for key in row))
+            writer = csv.DictWriter(file, fieldnames=fieldnames, restval="")
             writer.writeheader()
             writer.writerows(flat)
     lines = [
