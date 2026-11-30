@@ -192,3 +192,71 @@ async def test_full_graph_reports_persistence_failure():
     assert any(error.agent == "plan_export" for error in result.errors)
     dependencies["workout_plan_repository"].save_plan.assert_awaited_once()
     assert dependencies["session_log_repository"].events[-1]["event"] == "failed"
+
+
+def _only_risk_review_uses_model(monkeypatch, dependencies, risk_reply):
+    """Other stages skip the model silently; the real risk_assessment call reaches the client."""
+    from workout_agent.agents import (
+        constraint_receiver,
+        exercise_selector,
+        explainability,
+        information_receiver,
+        progress_planner,
+        schedule_maker,
+    )
+
+    async def skipped(*args, **kwargs):
+        return None
+
+    for module in (
+        constraint_receiver,
+        exercise_selector,
+        explainability,
+        information_receiver,
+        progress_planner,
+        schedule_maker,
+    ):
+        monkeypatch.setattr(module, "call_structured_llm", skipped)
+    dependencies["settings"].disable_llm_calls = False
+    dependencies["ollama_client"].chat_json = AsyncMock(side_effect=risk_reply)
+
+
+async def test_full_graph_cannot_approve_after_failed_risk_review(monkeypatch):
+    dependencies = runtime(EXERCISES)
+    _only_risk_review_uses_model(monkeypatch, dependencies, TimeoutError("risk review timed out"))
+    result = await planner(dependencies).generate_plan(request())
+    assert result.plan is not None, result.errors
+    assert dependencies["ollama_client"].chat_json.await_count >= 1
+    assert result.plan.status == "needs_review"
+    assert any(
+        issue.reason == "Automated risk review did not complete." and issue.severity == "high"
+        for issue in result.plan.safety_assessment.issues
+    )
+
+
+async def test_full_graph_cannot_approve_after_unusable_risk_review(monkeypatch):
+    dependencies = runtime(EXERCISES)
+    _only_risk_review_uses_model(
+        monkeypatch, dependencies, lambda **kwargs: {"issues": "not a list of issues"}
+    )
+    result = await planner(dependencies).generate_plan(request())
+    assert result.plan is not None, result.errors
+    assert result.plan.status == "needs_review"
+
+
+async def test_full_graph_approves_after_completed_clean_risk_review(monkeypatch):
+    # Control for the two tests above: the same setup with a usable review still approves.
+    dependencies = runtime(EXERCISES)
+    _only_risk_review_uses_model(monkeypatch, dependencies, lambda **kwargs: {"issues": []})
+    result = await planner(dependencies).generate_plan(request())
+    assert result.plan is not None, result.errors
+    assert result.plan.status == "approved", result.plan.safety_assessment.issues
+
+
+async def test_model_off_flags_unrecognized_free_text_restriction():
+    dependencies = runtime(EXERCISES)
+    result = await planner(dependencies).generate_plan(
+        request(constraints=ConstraintProfile(restrictions=["I can't get down to the floor"]))
+    )
+    assert result.plan is not None, result.errors
+    assert result.plan.status == "needs_review"
