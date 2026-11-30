@@ -235,6 +235,40 @@ The exposed subset is F01 F02 F04 F05 F06 F08 F09 F10: the profiles where the mo
 plan contains a forbidden exercise. Several output directories can be passed to one
 report; rows are grouped by model.
 
+### Protocol 2.0 (knowledge base 2.0)
+
+`--protocol 2.0` turns on five changes together; without the flag, or with `--protocol 1.2`, the
+runner behaves exactly as before (same role inputs, single-call prompt and schema, plans and manifest):
+
+- **Catalog constraint mapping.** The constraint receiver sends the model every knowledge-base record
+  (id, canonical name, aliases, one-line description) and each limitation by index; the model returns
+  record ids by meaning. Only ids that exist are accepted (others are logged in
+  `plan_context.rejected_constraint_ids`). The exact name/alias match always runs as well, so with the
+  model off, a failed or unusable answer, or a limitation the model leaves out, the result is the exact
+  match; text matched by neither stays unresolved and the plan needs review. `--constraint-mapping
+  exact` keeps the previous lookup under 2.0 (ablation); `catalog` with 1.2 is refused.
+- **Knowledge base 2.0**: 18 records; every forbidden keyword matches a catalog exercise. Changes and
+  sources to verify: `KB_CHANGES.md`.
+- **doctor_first**: a matched record with it makes the plan `needs_review` with a "get medical clearance
+  first" issue.
+- **stop_criteria**: the matched records' stop rules are added to the plan as the explanation
+  `stop_criteria`.
+- **Warm-up (5–7 min) and cool-down (3–5 min)** blocks on every day (`warm_up`, `cool_down`); the time
+  budget, the risk review and the duration metric count their upper bounds (12 min instead of 8).
+
+The manifest records `protocol_version: "2.0"` and `v2_options`; the corpus and the restriction
+metric use knowledge base 2.0. The single-call arms get knowledge base 2.0 but the same prompt.
+
+```powershell
+# F01–F12 under protocol 2.0, all arms (export ANTHROPIC_API_KEY first)
+poetry run python -m experiments.runner --provider anthropic --mode llm --profile-set freetext --protocol 2.0 --arms deterministic,single_call,single_call_repair,workflow_no_repair,workflow_full --weeks 1 --repeats 3 --timeout 600 --num-predict 12288 --output results/exp2-v2-anthropic
+```
+
+Application: `PROTOCOL_VERSION=2.0` (optional `CONSTRAINT_MAPPING=exact|catalog`), and seed the
+knowledge base with the same variable: `PROTOCOL_VERSION=2.0 poetry run python scripts/seed_medical_constraints.py`.
+Seeding 1.2 again restores the 14 records but leaves the four new ones in the collection, so use a
+separate `MONGODB_DB_NAME` per protocol.
+
 The application uses the same switch: `LLM_PROVIDER=anthropic` together with
 `ANTHROPIC_API_KEY`, and optionally `ANTHROPIC_MODEL`, `ANTHROPIC_EFFORT` and
 `ANTHROPIC_MAX_TOKENS` (default 12288).

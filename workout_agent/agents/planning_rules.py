@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import re
 
-from workout_agent.models.domain import DayPlan, ExercisePrescription
+from workout_agent.models.domain import DayPlan, ExercisePrescription, SessionBlock
 
 WARMUP_SECONDS = 300
 COOLDOWN_SECONDS = 180
@@ -17,6 +17,20 @@ TIMING_ASSUMPTIONS = (
     "upper repetition bound, or the stated seconds per timed bout; prescribed rest "
     "between sets; 60 seconds between exercises. Equipment queues and individual "
     "pace are excluded. This is a planning estimate, not a measured duration."
+)
+# Protocol 2.0: explicit blocks; the duration budget counts their upper bounds (7 + 5 min).
+WARM_UP_BLOCK = SessionBlock(
+    minutes_min=5,
+    minutes_max=7,
+    description=(
+        "Easy cardio (bike, brisk walk or marching on the spot), then dynamic mobility "
+        "for the joints trained today."
+    ),
+)
+COOL_DOWN_BLOCK = SessionBlock(
+    minutes_min=3,
+    minutes_max=5,
+    description="Easy walking or cycling, slow breathing, gentle pain-free stretches.",
 )
 
 
@@ -47,10 +61,21 @@ def adjust_reps(reps: str, increase: int) -> str:
     return str(lower + increase) if lower == upper else f"{lower + increase}-{upper + increase}"
 
 
-def estimate_session_seconds(exercises: list[ExercisePrescription]) -> int:
+def block_seconds(day: DayPlan) -> int:
+    """Warm-up and cool-down time: the day's explicit blocks (upper bound), else 5 + 3 min."""
+
+    if day.warm_up is None and day.cool_down is None:
+        return WARMUP_SECONDS + COOLDOWN_SECONDS
+    return sum(block.minutes_max * 60 for block in (day.warm_up, day.cool_down) if block)
+
+
+def estimate_session_seconds(
+    exercises: list[ExercisePrescription],
+    overhead_seconds: int = WARMUP_SECONDS + COOLDOWN_SECONDS,
+) -> int:
     """Estimate total session seconds from the explicitly documented assumptions."""
 
-    seconds = WARMUP_SECONDS + COOLDOWN_SECONDS
+    seconds = overhead_seconds
     seconds += max(0, len(exercises) - 1) * TRANSITION_SECONDS
     for exercise in exercises:
         _, upper, timed = _parse_reps(exercise.reps)
@@ -59,18 +84,36 @@ def estimate_session_seconds(exercises: list[ExercisePrescription]) -> int:
     return seconds
 
 
-def estimate_session_minutes(exercises: list[ExercisePrescription]) -> float:
+def estimate_session_minutes(
+    exercises: list[ExercisePrescription],
+    overhead_seconds: int = WARMUP_SECONDS + COOLDOWN_SECONDS,
+) -> float:
     """Round up to two decimal places so rounding cannot conceal a budget excess."""
 
-    return math.ceil(estimate_session_seconds(exercises) / 60 * 100) / 100
+    return math.ceil(estimate_session_seconds(exercises, overhead_seconds) / 60 * 100) / 100
+
+
+def estimate_day_minutes(day: DayPlan) -> float:
+    return estimate_session_minutes(day.exercises, block_seconds(day))
+
+
+def _timing_note(day: DayPlan) -> str:
+    if day.warm_up is None and day.cool_down is None:
+        return TIMING_ASSUMPTIONS
+    warm = day.warm_up.minutes_max if day.warm_up else 0
+    cool = day.cool_down.minutes_max if day.cool_down else 0
+    return TIMING_ASSUMPTIONS.replace(
+        "5 min warm-up + 3 min cool-down",
+        f"{warm} min warm-up + {cool} min cool-down (upper bounds of the blocks)",
+    )
 
 
 def annotate_duration(day: DayPlan, *, adjustment_note: str = "") -> DayPlan:
     return day.model_copy(
         update={
-            "estimated_duration_minutes": estimate_session_minutes(day.exercises),
+            "estimated_duration_minutes": estimate_day_minutes(day),
             "duration_estimate_note": " ".join(
-                part for part in (TIMING_ASSUMPTIONS, adjustment_note) if part
+                part for part in (_timing_note(day), adjustment_note) if part
             ),
         }
     )
@@ -96,7 +139,7 @@ def fit_day_to_budget(day: DayPlan, minutes: int, *, reserve_peak: bool = True) 
             ) if reserve_peak else item
             for item in fitted.exercises
         ]
-        return estimate_session_seconds(peak)
+        return estimate_session_seconds(peak, block_seconds(fitted))
 
     while peak_seconds() > minutes * 60:
         reducible = [item for item in fitted.exercises if item.sets > 1]

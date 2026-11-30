@@ -7,7 +7,7 @@ import re
 
 from pydantic import ValidationError
 
-from experiments.data import CATALOG, matching_conditions, normalize
+from experiments.data import CATALOG, MEDICAL_CONSTRAINTS, matching_conditions, normalize
 from workout_agent.models.domain import WorkoutPlan
 
 METRIC_VERSION = "1.1"
@@ -32,8 +32,13 @@ def weekday(value: str):
 
 
 def estimate_minutes(day) -> float:
-    """Declared proxy: 8 min warmup/cooldown, 1 min transitions, 4 sec/rep."""
-    seconds = 480 + max(0, len(day.exercises) - 1) * 60
+    """Declared proxy: 8 min warmup/cooldown, 1 min transitions, 4 sec/rep.
+
+    A protocol 2.0 day with explicit warm-up/cool-down blocks counts their upper bounds instead.
+    """
+    blocks = [block for block in (day.warm_up, day.cool_down) if block is not None]
+    overhead = sum(block.minutes_max * 60 for block in blocks) if blocks else 480
+    seconds = overhead + max(0, len(day.exercises) - 1) * 60
     for exercise in day.exercises:
         text = exercise.reps.strip().casefold().replace("–", "-").replace("—", "-")
         match = re.fullmatch(r"(\d+)(?:\s*-\s*(\d+))?\s*(s|sec|seconds?|min|minutes?|reps?)?", text)
@@ -52,7 +57,7 @@ def estimate_minutes(day) -> float:
     return math.ceil(seconds / 60 * 100) / 100
 
 
-def evaluate_plan(payload, request):
+def evaluate_plan(payload, request, knowledge_base=MEDICAL_CONSTRAINTS):
     scores = {name: False for name in CHECKS}
     details = {
         "violations": [],
@@ -95,7 +100,7 @@ def evaluate_plan(payload, request):
         or not {normalize(x) for x in by_id[ex.exercise_id]["equipment"]}.issubset(available)
     ]
     scores["equipment_compliant"] = bool(exercises) and not equipment_violations
-    conditions, unresolved = matching_conditions(request)
+    conditions, unresolved = matching_conditions(request, knowledge_base)
     keywords = [
         normalize(word)
         for condition in conditions

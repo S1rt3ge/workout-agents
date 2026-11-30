@@ -28,7 +28,7 @@ from experiments.client import (
 from experiments.contaminated import ABORTED, is_contaminated, load_rows
 from experiments.data import (
     CATALOG,
-    MEDICAL_CONSTRAINTS,
+    KNOWLEDGE_BASES,
     PROFILES,
     baseline_knowledge,
     request_for,
@@ -99,6 +99,18 @@ FREETEXT_BASELINE_PROMPT = BASELINE_PROMPT.replace(
 )
 
 
+def protocol(args):
+    """'1.2' (default: previous behaviour) or '2.0'; old argument sets have no flag."""
+
+    return getattr(args, "protocol", None) or "1.2"
+
+
+def mapping(args):
+    return getattr(args, "constraint_mapping", None) or (
+        "catalog" if protocol(args) == "2.0" else "exact"
+    )
+
+
 def code_fingerprint():
     paths = [
         *ROOT.joinpath("workout_agent").rglob("*.py"),
@@ -119,13 +131,14 @@ def fingerprint(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()
 
 
-async def single_agent(client, request, model, freetext=False):
+async def single_agent(client, request, model, freetext=False, knowledge_base=None):
     # No successful fallback plan on HTTP, JSON, or schema failure. Both arms permit
     # the same three syntax attempts per stage, using compact JSON serialization.
-    knowledge = baseline_knowledge(request)
+    knowledge_base = knowledge_base or KNOWLEDGE_BASES["1.2"]
+    knowledge = baseline_knowledge(request, knowledge_base)
     if freetext:
         # exp2 (student decision 2): the whole medical KB, not only exact-alias matches.
-        knowledge["medical_knowledge"] = MEDICAL_CONSTRAINTS
+        knowledge["medical_knowledge"] = knowledge_base
     output = await client.chat_json(
         model=model,
         system_prompt=FREETEXT_BASELINE_PROMPT if freetext else BASELINE_PROMPT,
@@ -189,17 +202,20 @@ class SingleCallReplay:
         return self.answers[self.stage]
 
 
-async def single_call_repair(client, request, model, freetext=False):
+async def single_call_repair(client, request, model, freetext=False, kb_version="1.2"):
     """One model call, then the full workflow's deterministic rules on its answer."""
 
     errors = []
     try:
-        plan = WorkoutPlan.model_validate(await single_agent(client, request, model, freetext))
+        plan = WorkoutPlan.model_validate(
+            await single_agent(client, request, model, freetext, KNOWLEDGE_BASES[kb_version])
+        )
     except Exception as exc:
         plan = None
         errors.append({"agent": "single_call", "message": f"{type(exc).__name__}: {exc}"})
     replay = SingleCallReplay(plan)
-    dependencies = runtime(replay, model=model)
+    # Catalog mapping has no single-call answer to replay, so it takes the exact fallback.
+    dependencies = runtime(replay, model=model, protocol=kb_version)
     service = WorkoutPlannerService(graph=build_workout_graph(), runtime_dependencies=dependencies)
     response = await service.generate_plan(request)
     return response, dependencies, plan, errors
@@ -321,11 +337,15 @@ async def trial(args, profile, repeat, arm, outdir):
     freetext = args.profile_set == "freetext"
     request = request_for(profile, trial_id, args.weeks)
     client = measured_client(args, raw_path, repeat)
+    kb_version = protocol(args)
+    knowledge_base = KNOWLEDGE_BASES[kb_version]
     dependencies = runtime(
         client,
         model=args.model,
         deterministic=arm == "deterministic",
         strict=arm == "workflow_no_repair",
+        protocol=kb_version,
+        constraint_mapping=mapping(args),
     )
     result = {
         "trial_id": trial_id,
@@ -344,11 +364,13 @@ async def trial(args, profile, repeat, arm, outdir):
     started = time.perf_counter()
     try:
         if arm in SINGLE_CALL_ARMS:
-            result["plan"] = await single_agent(client, request, args.model, freetext)
+            result["plan"] = await single_agent(
+                client, request, args.model, freetext, knowledge_base
+            )
             result["generation_status"] = "completed"
         elif arm == "single_call_repair":
             response, dependencies, single_plan, errors = await single_call_repair(
-                client, request, args.model, freetext
+                client, request, args.model, freetext, kb_version
             )
             result["single_call_plan"] = (
                 single_plan.model_dump(mode="json") if single_plan else None
@@ -403,7 +425,7 @@ async def trial(args, profile, repeat, arm, outdir):
     result["risk_review_failed"] = any(
         event["agent"] == "risk_assessment" and event["event"] == "llm_failure" for event in events
     )
-    result["metrics"] = evaluate_plan(result["plan"], request)
+    result["metrics"] = evaluate_plan(result["plan"], request, knowledge_base)
     if "gold" in profile:
         result["freetext"] = score_freetext(result["plan"], profile["gold"], result["metrics"])
     append_jsonl(raw_path, {"event": "trial_complete", **result})
@@ -426,9 +448,13 @@ async def run(args):
             raise ValueError(f"Unknown arms: {sorted(unknown)}; choose from {ARMS}")
     else:
         arms = ["deterministic"] if args.mode == "sanity" else ["multi_agent", "single_agent"]
-    config = {key: value for key, value in vars(args).items() if key not in {"output", "resume"}}
+    v2 = protocol(args) == "2.0"
+    knowledge_base = KNOWLEDGE_BASES[protocol(args)]
+    # Protocol 1.2 keeps the previous manifest exactly: no v2 keys at all.
+    hidden = {"output", "resume"} | (set() if v2 else {"protocol", "constraint_mapping"})
+    config = {key: value for key, value in vars(args).items() if key not in hidden}
     manifest = {
-        "protocol_version": "1.2-exp2" if freetext else "1.1",
+        "protocol_version": "2.0" if v2 else "1.2-exp2" if freetext else "1.1",
         "freetext_gold_sha256": GOLD_SHA256 if freetext else None,
         # The three exp2 changes and whether this run has them.
         "exp2_changes": {
@@ -436,10 +462,24 @@ async def run(args):
             "single_role_freetext_prompt": freetext,
             "single_role_whole_medical_kb": freetext,
         },
+        **(
+            {
+                "v2_options": {
+                    "constraint_mapping": mapping(args),
+                    "knowledge_base": "2.0",
+                    "medical_record_count": len(knowledge_base),
+                    "doctor_first_needs_review": True,
+                    "stop_criteria_in_plan": True,
+                    "warm_up_cool_down_blocks": True,
+                }
+            }
+            if v2
+            else {}
+        ),
         "configuration": config,
         "profiles": profiles,
         "code_sha256": code_fingerprint(),
-        "corpus_sha256": fingerprint({"exercises": CATALOG, "medical": MEDICAL_CONSTRAINTS}),
+        "corpus_sha256": fingerprint({"exercises": CATALOG, "medical": knowledge_base}),
         "arms": arms,
     }
     signature = fingerprint(manifest)
@@ -523,7 +563,7 @@ async def run(args):
         )
         (outdir / "corpus.json").write_text(
             json.dumps(
-                {"exercise_catalog": CATALOG, "medical_knowledge": MEDICAL_CONSTRAINTS}, indent=2
+                {"exercise_catalog": CATALOG, "medical_knowledge": knowledge_base}, indent=2
             ),
             encoding="utf-8",
         )
@@ -601,6 +641,18 @@ def main():
         "--model", help="Default: qwen2.5:0.5b (ollama) or env ANTHROPIC_MODEL (anthropic)"
     )
     parser.add_argument("--profile-set", choices=["main", "freetext"], default="main")
+    parser.add_argument(
+        "--protocol",
+        choices=["1.2", "2.0"],
+        default="1.2",
+        help="1.2 (default) reproduces earlier runs; 2.0 = knowledge base 2.0, catalog "
+        "mapping, doctor-first, stop criteria, warm-up/cool-down blocks",
+    )
+    parser.add_argument(
+        "--constraint-mapping",
+        choices=["exact", "catalog"],
+        help="Default: catalog under --protocol 2.0, exact under 1.2",
+    )
     parser.add_argument("--profiles", help="Comma-separated predefined IDs, e.g. N01,S03 or F01")
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--weeks", type=int, choices=range(1, 25), help="Pilot override; report it")
@@ -618,6 +670,8 @@ def main():
             if args.provider == "anthropic"
             else "qwen2.5:0.5b"
         )
+    if args.protocol == "1.2" and args.constraint_mapping == "catalog":
+        parser.error("--constraint-mapping catalog requires --protocol 2.0")
     if args.repeats < 1 or args.num_ctx < 1024 or args.num_predict < 1 or args.num_thread < 1:
         parser.error("repeats, num-predict and num-thread must be positive; num-ctx at least 1024")
     try:

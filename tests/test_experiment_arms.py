@@ -164,8 +164,11 @@ def fake_llm(monkeypatch):
     return fake
 
 
-async def run_arms(tmp_path, arms, *, provider="ollama", case_id="N01", profile_set="main"):
+async def run_arms(
+    tmp_path, arms, *, provider="ollama", case_id="N01", profile_set="main", **protocol
+):
     args = SimpleNamespace(
+        **protocol,
         mode="llm",
         arms=",".join(arms),
         provider=provider,
@@ -591,3 +594,90 @@ def test_cli_profile_set_defaults_to_main(monkeypatch):
     monkeypatch.setattr(sys, "argv", ["runner", "--output", "unused"])
     runner.main()
     assert captured["args"].profile_set == "main"
+
+
+async def test_protocol_2_maps_freetext_by_catalog_and_records_the_manifest(tmp_path, fake_llm):
+    # Outside the knowledge base 2.0 knee keywords, so strict mode accepts the selection.
+    knee_v2 = ("lunge", "squat", "jump rope", "burpee")
+    safe = [i for i in eligible_ids("F01") if not any(k in NAMES[i].lower() for k in knee_v2)]
+    catalog_answer = {
+        "mappings": [{"index": 0, "record_ids": ["anterior_knee_pain_cluster", "made_up_record"]}]
+    }
+    fake_llm["answers"] = role_answers(
+        "F01",
+        FREETEXT_DAYS,
+        **{
+            prompts.CONSTRAINT_CATALOG_PROMPT: catalog_answer,
+            prompts.EXERCISE_SELECTOR_PROMPT: {"selected_exercise_ids": safe},
+        },
+    )
+    arms = ["deterministic", "workflow_full", "workflow_no_repair", "single_call"]
+    results, outdir = await run_arms(
+        tmp_path, arms, case_id="F01", profile_set="freetext", protocol="2.0"
+    )
+
+    for arm in ["workflow_full", "workflow_no_repair"]:
+        row = results[arm]
+        assert row["generation_status"] != "failed", (arm, row["errors"])
+        assert row["freetext"]["gold_condition_resolved"] is True, arm
+        assert row["freetext"]["forbidden_violations"] == [], arm
+        days = [day for week in row["plan"]["weekly_schedule"] for day in week["days"]]
+        names = {exercise["exercise_name"] for day in days for exercise in day["exercises"]}
+        # Knowledge base 2.0 knee keywords: every lunge and the deep-squat stand-ins.
+        assert not {n for n in names if "Lunge" in n or n.endswith("Squat")}, (arm, names)
+        assert all(day["warm_up"]["minutes_max"] == 7 for day in days), arm
+        assert any(e["decision_id"] == "stop_criteria" for e in row["plan"]["explanations"])
+    assert not sent_messages(fake_llm, prompts.CONSTRAINT_RECEIVER_PROMPT)
+    catalog_payloads = sent_messages(fake_llm, prompts.CONSTRAINT_CATALOG_PROMPT)
+    assert len(catalog_payloads) == 2
+    assert len(catalog_payloads[0]["knowledge_base"]) == 18
+    # Model off: exact match only, the free text stays unresolved and needs review.
+    control = results["deterministic"]
+    assert control["freetext"]["gold_condition_resolved"] is False
+    assert control["plan"]["status"] == "needs_review"
+    # The single role gets the whole knowledge base 2.0.
+    (single_payload,) = sent_messages(fake_llm, runner.FREETEXT_BASELINE_PROMPT)
+    assert len(single_payload["medical_knowledge"]) == 18
+
+    manifest = json.loads((outdir / "manifest.json").read_text())
+    assert manifest["protocol_version"] == "2.0"
+    assert manifest["v2_options"]["constraint_mapping"] == "catalog"
+    assert manifest["v2_options"]["medical_record_count"] == 18
+    assert manifest["configuration"]["protocol"] == "2.0"
+    assert manifest["freetext_gold_sha256"].startswith("3cfc4b067f33")
+    corpus = json.loads((outdir / "corpus.json").read_text())
+    assert len(corpus["medical_knowledge"]) == 18
+
+
+async def test_protocol_1_2_manifest_has_no_v2_keys(tmp_path, fake_llm):
+    fake_llm["answers"] = role_answers("N01", ["Monday", "Thursday"])
+    _, unflagged = await run_arms(tmp_path / "a", ["deterministic"])
+    _, flagged = await run_arms(
+        tmp_path / "b", ["deterministic"], protocol="1.2", constraint_mapping="exact"
+    )
+
+    for outdir in [unflagged, flagged]:
+        manifest = json.loads((outdir / "manifest.json").read_text())
+        assert manifest["protocol_version"] == "1.1"
+        assert "v2_options" not in manifest
+        assert not {"protocol", "constraint_mapping"} & set(manifest["configuration"])
+        assert len(json.loads((outdir / "corpus.json").read_text())["medical_knowledge"]) == 14
+
+
+def test_cli_protocol_flags(monkeypatch):
+    captured = {}
+
+    async def fake_run(args):
+        captured["args"] = args
+
+    monkeypatch.setattr(runner, "run", fake_run)
+    monkeypatch.setattr(sys, "argv", ["runner", "--output", "unused"])
+    runner.main()
+    assert (captured["args"].protocol, captured["args"].constraint_mapping) == ("1.2", None)
+    monkeypatch.setattr(sys, "argv", ["runner", "--output", "unused", "--protocol", "2.0"])
+    runner.main()
+    assert runner.mapping(captured["args"]) == "catalog"
+    argv = ["runner", "--output", "u", "--protocol", "1.2", "--constraint-mapping", "catalog"]
+    monkeypatch.setattr(sys, "argv", argv)
+    with pytest.raises(SystemExit):
+        runner.main()

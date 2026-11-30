@@ -44,6 +44,28 @@ Output schema:
 """.strip()
 
 
+CONSTRAINT_CATALOG_PROMPT = """
+You are a sports medicine safety specialist. Map each limitation the user wrote in their own
+words to the records of a structured medical knowledge base.
+
+Important:
+- You are NOT the source of truth for safety restrictions; the records are.
+- Judge by meaning: everyday words, symptoms and descriptions count, not only exact names.
+- Use only ids that appear in knowledge_base. Never invent an id.
+- If no record clearly describes a limitation, return an empty record_ids list for it;
+  it will be sent for manual review. Do not guess diagnoses or give treatment advice.
+- A limitation that is a preference or a non-medical restriction gets an empty list.
+
+Return valid JSON only, with one entry per limitation index.
+
+Output schema:
+{
+  "mappings": [{"index": 0, "record_ids": ["string"]}],
+  "unresolved_flags": ["string"]
+}
+""".strip()
+
+
 EXERCISE_SELECTOR_PROMPT = """
 You are an experienced strength and conditioning coach.
 

@@ -10,7 +10,7 @@ from workout_agent.agents.common import (
     normalize_free_text,
     strict_llm,
 )
-from workout_agent.agents.planning_rules import estimate_session_minutes
+from workout_agent.agents.planning_rules import estimate_day_minutes
 from workout_agent.agents.prompts import RISK_ASSESSMENT_PROMPT
 from workout_agent.core.state import AgentState, append_error
 from workout_agent.models.domain import MedicalConstraint, SafetyAssessment, SafetyIssue
@@ -62,7 +62,7 @@ def planning_consistency_issues(state: AgentState) -> list[SafetyIssue]:
                 add(f"{label}: the training session has no exercises.")
                 continue
             try:
-                estimate = estimate_session_minutes(day.exercises)
+                estimate = estimate_day_minutes(day)
             except ValueError as exc:
                 add(f"{label}: duration cannot be estimated. {exc}")
                 continue
@@ -119,8 +119,27 @@ def planning_consistency_issues(state: AgentState) -> list[SafetyIssue]:
 
 
 def constraint_review_issues(state: AgentState) -> list[SafetyIssue]:
-    """Make unresolved input visible even when no LLM or KB rule reports an issue."""
+    """Make unresolved input and doctor-first records visible even when no LLM or KB rule
+    reports an issue."""
 
+    # Knowledge base 2.0 records marked doctor_first; 1.2 records never set it.
+    issues = [
+        SafetyIssue(
+            exercise_name="Plan-level review",
+            reason=(
+                f"{constraint.canonical_name}: get medical clearance first. The knowledge base "
+                "requires a doctor's or physiotherapist's clearance before training with "
+                "this condition."
+            ),
+            severity="high",
+            recommendation="Get medical clearance first, then start this plan.",
+            condition_id=constraint.condition_id,
+            condition_name=constraint.canonical_name,
+            evidence_level=constraint.evidence_level,
+        )
+        for constraint in state["resolved_constraints"]
+        if constraint.doctor_first
+    ]
     context = state["plan_context"]
     unresolved = context.get("unresolved_constraints", [])
     needs_review = (
@@ -129,7 +148,7 @@ def constraint_review_issues(state: AgentState) -> list[SafetyIssue]:
         or "manual_caution_required_for_unresolved_constraints" in context.get("risk_flags", [])
     )
     if not needs_review:
-        return []
+        return issues
     reason = "Reported constraints require manual review."
     if unresolved:
         reason += f" Unresolved input: {', '.join(unresolved)}."
@@ -139,7 +158,8 @@ def constraint_review_issues(state: AgentState) -> list[SafetyIssue]:
             reason=reason,
             severity="high",
             recommendation="Review the unresolved constraints before using this plan.",
-        )
+        ),
+        *issues,
     ]
 
 
