@@ -198,6 +198,10 @@ class MemoryPlans:
         self.plans.append(plan)
         return plan.plan_id
 
+    async def latest_plan_for_user(self, user_id):
+        mine = [plan for plan in self.plans if plan.user_id == user_id]
+        return mine[-1].model_dump(mode="python") if mine else None
+
 
 class MemoryUsers:
     async def upsert_user_profile(self, user_id, profile_payload):
@@ -207,7 +211,15 @@ class MemoryUsers:
 class MemoryEvents:
     def __init__(self, client):
         self.events = []
+        self.feedback = []
         self.client = client
+
+    async def save_feedback(self, **entry):
+        entry.setdefault("pain", bool(entry.get("painful_exercise_ids")))
+        self.feedback.append({"event_type": "plan_feedback", **entry})
+
+    async def list_feedback(self, user_id):
+        return [deepcopy(entry) for entry in self.feedback if entry["user_id"] == user_id]
 
     async def log_event(self, **event):
         self.events.append({**event, "timestamp": datetime.now(UTC).isoformat()})
@@ -215,10 +227,12 @@ class MemoryEvents:
             self.client.stage = event["agent"]
 
 
-def runtime(client, *, model, deterministic=False, strict=False):
+def runtime(client, *, model, deterministic=False, strict=False, progression_mode="fixed_cycle"):
     return {
         "settings": SimpleNamespace(
             max_risk_retries=2,
+            # fixed_cycle reproduces the v1.2 runs; protocol 2.0 uses adaptive.
+            progression_mode=progression_mode,
             disable_llm_calls=deterministic,
             # strict: each role uses only its model answer (no fallback, repair or retry).
             strict_llm=strict,

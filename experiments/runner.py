@@ -181,7 +181,9 @@ class SingleCallReplay:
         return self.answers[self.stage]
 
 
-async def single_call_repair(client, request, model, freetext=False):
+async def single_call_repair(
+    client, request, model, freetext=False, progression_mode="fixed_cycle"
+):
     """One model call, then the full workflow's deterministic rules on its answer."""
 
     errors = []
@@ -191,10 +193,15 @@ async def single_call_repair(client, request, model, freetext=False):
         plan = None
         errors.append({"agent": "single_call", "message": f"{type(exc).__name__}: {exc}"})
     replay = SingleCallReplay(plan)
-    dependencies = runtime(replay, model=model)
+    dependencies = runtime(replay, model=model, progression_mode=progression_mode)
     service = WorkoutPlannerService(graph=build_workout_graph(), runtime_dependencies=dependencies)
     response = await service.generate_plan(request)
     return response, dependencies, plan, errors
+
+
+def progression_mode(args):
+    # Programmatic callers written for v1.2 pass no progression mode: keep the fixed cycle.
+    return getattr(args, "progression_mode", "fixed_cycle")
 
 
 def measured_client(args, raw_path, repeat):
@@ -231,6 +238,7 @@ async def trial(args, profile, repeat, arm, outdir):
         model=args.model,
         deterministic=arm == "deterministic",
         strict=arm == "workflow_no_repair",
+        progression_mode=progression_mode(args),
     )
     result = {
         "trial_id": trial_id,
@@ -253,7 +261,7 @@ async def trial(args, profile, repeat, arm, outdir):
             result["generation_status"] = "completed"
         elif arm == "single_call_repair":
             response, dependencies, single_plan, errors = await single_call_repair(
-                client, request, args.model, freetext
+                client, request, args.model, freetext, progression_mode(args)
             )
             result["single_call_plan"] = (
                 single_plan.model_dump(mode="json") if single_plan else None
@@ -318,7 +326,9 @@ async def run(args):
         arms = ["deterministic"] if args.mode == "sanity" else ["multi_agent", "single_agent"]
     config = {key: value for key, value in vars(args).items() if key not in {"output"}}
     manifest = {
-        "protocol_version": "1.2-exp2" if freetext else "1.1",
+        "protocol_version": "2.0"
+        if progression_mode(args) == "adaptive"
+        else ("1.2-exp2" if freetext else "1.1"),
         "freetext_gold_sha256": GOLD_SHA256 if freetext else None,
         # The three exp2 changes and whether this run has them.
         "exp2_changes": {
@@ -457,6 +467,12 @@ def main():
         "--model", help="Default: qwen2.5:0.5b (ollama) or env ANTHROPIC_MODEL (anthropic)"
     )
     parser.add_argument("--profile-set", choices=["main", "freetext"], default="main")
+    parser.add_argument(
+        "--progression-mode",
+        choices=["fixed_cycle", "adaptive"],
+        default="fixed_cycle",
+        help="fixed_cycle reproduces the v1.2 runs; protocol 2.0 uses adaptive",
+    )
     parser.add_argument("--profiles", help="Comma-separated predefined IDs, e.g. N01,S03 or F01")
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--weeks", type=int, choices=range(1, 25), help="Pilot override; report it")
