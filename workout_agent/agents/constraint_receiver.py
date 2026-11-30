@@ -8,6 +8,7 @@ from workout_agent.agents.common import (
     call_structured_llm,
     log_agent_event,
     normalize_free_text,
+    strict_llm,
     unique_preserve_order,
 )
 from workout_agent.agents.prompts import CONSTRAINT_RECEIVER_PROMPT
@@ -135,6 +136,8 @@ def _merge_constraint_lists(
 def _build_lookup_terms(
     constraints: ConstraintProfile,
     output: ConstraintNormalizationOutput | None,
+    *,
+    expand: bool = True,
 ) -> list[str]:
     source_terms = _raw_constraint_terms(constraints)
     llm_terms: list[str] = []
@@ -148,7 +151,7 @@ def _build_lookup_terms(
 
     normalized_terms = [normalize_free_text(value) for value in [*source_terms, *llm_terms]]
     deduplicated = unique_preserve_order([term for term in normalized_terms if term])
-    return _expand_lookup_terms(deduplicated)
+    return _expand_lookup_terms(deduplicated) if expand else deduplicated
 
 
 def _to_medical_constraints(records: list[dict]) -> list[MedicalConstraint]:
@@ -225,7 +228,9 @@ async def run(state: AgentState) -> AgentState:
         )
 
     normalized_constraints = _merge_constraint_lists(constraints, normalization_output)
-    lookup_terms = _build_lookup_terms(normalized_constraints, normalization_output)
+    lookup_terms = _build_lookup_terms(
+        normalized_constraints, normalization_output, expand=not strict_llm(state)
+    )
 
     repository = state["runtime"]["medical_constraint_repository"]
     matched_records = await repository.find_by_aliases_or_names(lookup_terms)

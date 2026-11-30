@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from uuid import uuid4
 
-from workout_agent.agents.common import log_agent_event
+from workout_agent.agents.common import log_agent_event, strict_llm
 from workout_agent.agents.risk_assessment import constraint_review_issues
 from workout_agent.core.state import AgentState, append_error
 from workout_agent.models.domain import (
@@ -68,7 +68,8 @@ async def run(state: AgentState) -> AgentState:
         return state
 
     safety_assessment = (state["safety_assessment"] or SafetyAssessment()).model_copy(deep=True)
-    for issue in constraint_review_issues(state):
+    # Strict mode exports the model's assessment without the deterministic review issue.
+    for issue in [] if strict_llm(state) else constraint_review_issues(state):
         if issue not in safety_assessment.issues:
             safety_assessment.issues.append(issue)
     if state["safety_assessment"] is None:

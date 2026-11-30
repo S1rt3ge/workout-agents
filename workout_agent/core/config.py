@@ -1,9 +1,17 @@
 """Application configuration."""
 
 from functools import lru_cache
+from typing import Literal
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+ANTHROPIC_BASE_URL = "https://api.anthropic.com"
+ANTHROPIC_MODEL = "claude-sonnet-5-5"
+ANTHROPIC_VERSION = "2026-10-21"
+ANTHROPIC_EFFORT = "high"
+# Same per-call output ceiling as the evaluated Ollama runs (num_predict).
+ANTHROPIC_MAX_TOKENS = 12288
 
 
 class Settings(BaseSettings):
@@ -18,6 +26,13 @@ class Settings(BaseSettings):
     ollama_embedding_model: str = Field(default="nomic-embed-text", alias="OLLAMA_EMBEDDING_MODEL")
     ollama_timeout_seconds: float = Field(default=600.0, alias="OLLAMA_TIMEOUT_SECONDS")
     disable_llm_calls: bool = Field(default=False, alias="DISABLE_LLM_CALLS")
+    # The Anthropic key is read from the process environment only (ANTHROPIC_API_KEY).
+    llm_provider: Literal["ollama", "anthropic"] = Field(default="ollama", alias="LLM_PROVIDER")
+    anthropic_base_url: str = Field(default=ANTHROPIC_BASE_URL, alias="ANTHROPIC_BASE_URL")
+    anthropic_model: str = Field(default=ANTHROPIC_MODEL, alias="ANTHROPIC_MODEL")
+    anthropic_version: str = Field(default=ANTHROPIC_VERSION, alias="ANTHROPIC_VERSION")
+    anthropic_max_tokens: int = Field(default=ANTHROPIC_MAX_TOKENS, alias="ANTHROPIC_MAX_TOKENS")
+    anthropic_effort: str = Field(default=ANTHROPIC_EFFORT, alias="ANTHROPIC_EFFORT")
 
     api_env: str = Field(default="development", alias="API_ENV")
     use_vector_search: bool = Field(default=False, alias="USE_VECTOR_SEARCH")

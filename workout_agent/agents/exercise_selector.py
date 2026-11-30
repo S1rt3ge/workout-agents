@@ -4,7 +4,13 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field, field_validator
 
-from workout_agent.agents.common import call_structured_llm, log_agent_event, normalize_free_text
+from workout_agent.agents.common import (
+    ModelAnswerError,
+    call_structured_llm,
+    log_agent_event,
+    normalize_free_text,
+    strict_llm,
+)
 from workout_agent.agents.prompts import EXERCISE_SELECTOR_PROMPT
 from workout_agent.core.state import AgentState, append_error
 from workout_agent.models.domain import ConstraintProfile, Exercise, MedicalConstraint
@@ -744,7 +750,20 @@ async def run(state: AgentState) -> AgentState:
         output_model=ExerciseSelectorOutput,
     )
 
-    if output and output.selected_exercise_ids:
+    strict = strict_llm(state)
+    if strict:
+        # Only the model's own choice, resolved against the candidates it was shown.
+        model_ids = output.selected_exercise_ids if output else []
+        selected_set = {exercise_id.strip().lower() for exercise_id in model_ids}
+        unknown = sorted(selected_set - {e.exercise_id.lower() for e in safe_candidates})
+        if not selected_set or unknown:
+            raise ModelAnswerError(
+                f"{agent}: selection is empty or outside the offered candidates: {unknown}"
+            )
+        selected = [
+            exercise for exercise in safe_candidates if exercise.exercise_id.lower() in selected_set
+        ]
+    elif output and output.selected_exercise_ids:
         selected_set = {exercise_id.strip().lower() for exercise_id in output.selected_exercise_ids}
         selected = [
             exercise for exercise in safe_candidates if exercise.exercise_id.lower() in selected_set
@@ -758,14 +777,15 @@ async def run(state: AgentState) -> AgentState:
         output_notes = ["Fallback deterministic selection used because LLM output was missing."]
         state["plan_context"]["selection_notes"] = output_notes
 
-    if len(selected) < max(profile.availability.days_per_week * 3, 8):
+    if not strict and len(selected) < max(profile.availability.days_per_week * 3, 8):
         selected = _build_diverse_selection(
             safe_candidates,
             min_count=max(profile.availability.days_per_week * 3, 8),
             max_count=min(max(profile.availability.days_per_week * 5, 12), 20),
         )
 
-    selected = _ensure_split_coverage(selected, safe_candidates, constraints)
+    if not strict:
+        selected = _ensure_split_coverage(selected, safe_candidates, constraints)
 
     if not selected:
         return await _selection_failed(state, "No exercises could be selected")

@@ -4,7 +4,13 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field, field_validator
 
-from workout_agent.agents.common import call_structured_llm, log_agent_event, unique_preserve_order
+from workout_agent.agents.common import (
+    ModelAnswerError,
+    call_structured_llm,
+    log_agent_event,
+    strict_llm,
+    unique_preserve_order,
+)
 from workout_agent.agents.prompts import INFORMATION_RECEIVER_PROMPT
 from workout_agent.core.state import AgentState, append_error
 
@@ -89,6 +95,8 @@ async def run(state: AgentState) -> AgentState:
 
     normalized_goals = unique_preserve_order(output.normalized_goals)
     if not normalized_goals:
+        if strict_llm(state):
+            raise ModelAnswerError(f"{agent}: the model answer has no normalized goals")
         normalized_goals = profile.goals
 
     state["user_profile"] = profile.model_copy(update={"goals": normalized_goals})

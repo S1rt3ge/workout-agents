@@ -14,9 +14,16 @@ from workout_agent.core.config import get_settings
 class OllamaClient:
     """Minimal async client for Ollama chat and embedding endpoints."""
 
-    def __init__(self, base_url: str, timeout_seconds: float = 60.0) -> None:
+    def __init__(
+        self,
+        base_url: str,
+        timeout_seconds: float = 60.0,
+        headers: dict[str, str] | None = None,
+    ) -> None:
         self._base_url = base_url.rstrip("/")
-        self._client = httpx.AsyncClient(base_url=base_url, timeout=timeout_seconds)
+        self._client = httpx.AsyncClient(
+            base_url=base_url, timeout=timeout_seconds, headers=headers
+        )
 
     async def aclose(self) -> None:
         """Close underlying HTTP client."""

@@ -4,8 +4,14 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field, field_validator
 
-from workout_agent.agents.common import call_structured_llm, log_agent_event, normalize_free_text
-from workout_agent.agents.planning_rules import fit_day_to_budget
+from workout_agent.agents.common import (
+    ModelAnswerError,
+    call_structured_llm,
+    log_agent_event,
+    normalize_free_text,
+    strict_llm,
+)
+from workout_agent.agents.planning_rules import annotate_duration, fit_day_to_budget
 from workout_agent.agents.prompts import SCHEDULE_MAKER_PROMPT
 from workout_agent.core.state import AgentState, append_error
 from workout_agent.models.domain import (
@@ -895,24 +901,35 @@ async def run(state: AgentState) -> AgentState:
         record_error_on_failure=False,
     )
 
-    day_templates = (
-        output.day_templates
-        if output and output.day_templates
-        else _build_default_day_templates(
-            profile.availability.days_per_week, profile.availability.preferred_days
+    strict = strict_llm(state)
+    if strict:
+        if not (output and output.day_templates):
+            raise ModelAnswerError(f"{agent}: the model answer has no day templates")
+        day_templates = output.day_templates
+    else:
+        day_templates = (
+            output.day_templates
+            if output and output.day_templates
+            else _build_default_day_templates(
+                profile.availability.days_per_week, profile.availability.preferred_days
+            )
         )
-    )
-    day_templates = _normalize_day_templates(
-        day_templates, profile.availability.days_per_week, profile.availability.preferred_days
-    )
+        day_templates = _normalize_day_templates(
+            day_templates, profile.availability.days_per_week, profile.availability.preferred_days
+        )
     resolved_constraints = state["resolved_constraints"]
+    # The role's model answer has no exercise-to-day assignment, so routing still assigns
+    # exercises; strict mode drops only its constraint-based exercise filters.
     weekly_schedule = _chunk_exercises_by_day(
         day_templates,
         state["requested_weeks"],
         selected_exercises,
-        knee_sensitive=_has_knee_constraint(state["constraints"], resolved_constraints),
-        shoulder_sensitive=_has_shoulder_constraint(state["constraints"], resolved_constraints),
-        pressure_sensitive=_has_pressure_constraint(state["constraints"], resolved_constraints),
+        knee_sensitive=not strict
+        and _has_knee_constraint(state["constraints"], resolved_constraints),
+        shoulder_sensitive=not strict
+        and _has_shoulder_constraint(state["constraints"], resolved_constraints),
+        pressure_sensitive=not strict
+        and _has_pressure_constraint(state["constraints"], resolved_constraints),
     )
 
     if not weekly_schedule:
@@ -931,7 +948,9 @@ async def run(state: AgentState) -> AgentState:
     try:
         for week in weekly_schedule:
             week.days = [
-                fit_day_to_budget(day, profile.availability.minutes_per_session)
+                annotate_duration(day)
+                if strict
+                else fit_day_to_budget(day, profile.availability.minutes_per_session)
                 for day in week.days
             ]
     except ValueError as exc:

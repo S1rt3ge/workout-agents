@@ -4,7 +4,12 @@ from __future__ import annotations
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from workout_agent.agents.common import call_structured_llm, log_agent_event, normalize_free_text
+from workout_agent.agents.common import (
+    call_structured_llm,
+    log_agent_event,
+    normalize_free_text,
+    strict_llm,
+)
 from workout_agent.agents.planning_rules import estimate_session_minutes
 from workout_agent.agents.prompts import RISK_ASSESSMENT_PROMPT
 from workout_agent.core.state import AgentState, append_error
@@ -303,17 +308,22 @@ async def run(state: AgentState) -> AgentState:
     if llm_output is None:
         llm_output = _safe_fallback_assessment(state)
 
-    rule_issues = _rule_based_safety_scan(state)
+    # Strict mode keeps only the model's assessment: no rule scan and no retry loop.
+    strict = strict_llm(state)
+    deterministic_issues = (
+        []
+        if strict
+        else [
+            *_rule_based_safety_scan(state),
+            *constraint_review_issues(state),
+            *planning_consistency_issues(state),
+        ]
+    )
     llm_issues = llm_output.issues if llm_output else []
 
     merged_issues: list[SafetyIssue] = []
     seen_keys: set[tuple[str, str, str]] = set()
-    for issue in [
-        *llm_issues,
-        *rule_issues,
-        *constraint_review_issues(state),
-        *planning_consistency_issues(state),
-    ]:
+    for issue in [*llm_issues, *deterministic_issues]:
         key = (
             issue.exercise_name.lower(),
             issue.reason.lower(),
@@ -330,7 +340,7 @@ async def run(state: AgentState) -> AgentState:
     assessment = SafetyAssessment(has_critical_issues=has_critical, issues=merged_issues)
     state["safety_assessment"] = assessment
 
-    exceeded_retry_budget = state["risk_retry_count"] >= state["max_risk_retries"]
+    exceeded_retry_budget = strict or state["risk_retry_count"] >= state["max_risk_retries"]
     if has_critical and not exceeded_retry_budget:
         critical_names = {
             issue.exercise_name.strip().casefold()

@@ -6,7 +6,12 @@ import math
 
 from pydantic import BaseModel, Field
 
-from workout_agent.agents.common import call_structured_llm, log_agent_event
+from workout_agent.agents.common import (
+    ModelAnswerError,
+    call_structured_llm,
+    log_agent_event,
+    strict_llm,
+)
 from workout_agent.agents.planning_rules import adjust_reps, annotate_duration
 from workout_agent.agents.prompts import PROGRESS_PLANNER_PROMPT
 from workout_agent.core.state import AgentState, append_error
@@ -80,18 +85,32 @@ async def run(state: AgentState) -> AgentState:
         append_error(state, agent=agent, message="Baseline contains an empty training session")
         return state
 
+    # Strict mode applies the model's own weekly targets instead of the fixed cycle.
+    model_targets = {}
+    if strict_llm(state):
+        suggested = output.targets if output else []
+        if sorted(target.week_number for target in suggested) != expected:
+            raise ModelAnswerError(f"{agent}: targets must cover weeks {expected} once each")
+        model_targets = {target.week_number: target for target in suggested}
+
     targets = []
     progressed_weeks = []
     for week_number in expected:
         phase = cycle_phase(week_number)
         rep_increment = (0, 1, 2, 0)[phase - 1]
         rpe = (7.0, 7.0, 7.5, 6.0)[phase - 1]
+        model_target = model_targets.get(week_number)
+        if model_target:
+            rep_increment = model_target.rep_adjustment or 0
+            rpe = model_target.target_rpe
         week = baseline.model_copy(deep=True, update={"week_number": week_number})
         for day in week.days:
             for prescription in day.exercises:
                 prescription.reps = adjust_reps(prescription.reps, rep_increment)
                 prescription.target_rpe = rpe
-                if phase == 4:
+                if model_target:
+                    prescription.sets = round(prescription.sets * model_target.volume_multiplier)
+                elif phase == 4:
                     prescription.sets = max(1, math.ceil(prescription.sets * 0.6))
             annotated = annotate_duration(day)
             day.estimated_duration_minutes = annotated.estimated_duration_minutes
@@ -104,6 +123,10 @@ async def run(state: AgentState) -> AgentState:
                     agent=agent,
                     message=f"Week {week_number} {day.day_name} exceeds the estimated time budget",
                 )
+        if model_target:
+            targets.append(model_target)
+            progressed_weeks.append(week)
+            continue
         total_sets = sum(item.sets for day in week.days for item in day.exercises)
         cycle = (week_number - 1) // 4 + 1
         note = (
@@ -133,7 +156,9 @@ async def run(state: AgentState) -> AgentState:
 
     state["weekly_schedule"] = progressed_weeks
     state["progression_targets"] = targets
-    state["plan_context"]["progression_policy"] = "four_week_cycle_v1"
+    state["plan_context"]["progression_policy"] = (
+        "model_targets" if model_targets else "four_week_cycle_v1"
+    )
     await log_agent_event(
         state, agent=agent, event="completed", payload={"target_count": len(targets)}
     )

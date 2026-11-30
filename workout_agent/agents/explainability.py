@@ -4,7 +4,13 @@ from __future__ import annotations
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from workout_agent.agents.common import call_structured_llm, log_agent_event, unique_preserve_order
+from workout_agent.agents.common import (
+    ModelAnswerError,
+    call_structured_llm,
+    log_agent_event,
+    strict_llm,
+    unique_preserve_order,
+)
 from workout_agent.agents.prompts import EXPLAINABILITY_PROMPT
 from workout_agent.core.state import AgentState, append_error
 from workout_agent.models.domain import DecisionExplanation, MedicalConstraint
@@ -243,13 +249,20 @@ async def run(state: AgentState) -> AgentState:
         temperature=0.3,
         record_error_on_failure=False,
     )
-    explanations = (
-        output.explanations if output and output.explanations else _fallback_explanations(state)
-    )
-    explanations = _merge_explanations(
-        explanations,
-        _constraint_explanations(state["resolved_constraints"]),
-    )
+    if strict_llm(state):
+        if not (output and output.explanations):
+            raise ModelAnswerError(f"{agent}: the model answer has no explanations")
+        explanations = output.explanations
+    else:
+        explanations = (
+            output.explanations
+            if output and output.explanations
+            else _fallback_explanations(state)
+        )
+        explanations = _merge_explanations(
+            explanations,
+            _constraint_explanations(state["resolved_constraints"]),
+        )
     if not explanations:
         append_error(state, agent=agent, message="No explanations were generated")
         return state
