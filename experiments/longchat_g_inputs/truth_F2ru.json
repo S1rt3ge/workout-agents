@@ -1,0 +1,164 @@
+{
+ "logged": {
+  "S1": {
+   "workout": "Верх А",
+   "Machine chest press (neutral)": "2x12 @ 20 kg",
+   "Seated cable row": "2x12 @ 25 kg",
+   "Chest-supported machine row": "20 kg 12/11",
+   "DB curl": "7 kg 12/10",
+   "Rope pushdown": "12.5 kg 15/14",
+   "RIR": "3-4",
+   "difficulty": "5/10",
+   "time": "40 min"
+  },
+  "S2": {
+   "workout": "Низ А",
+   "Leg press": "2x12 @ 60 kg",
+   "DB Romanian deadlift": "2x12 @ 10 kg each",
+   "Leg extension": "20 kg 15/14",
+   "Seated leg curl": "2x12 @ 25 kg",
+   "Seated calf raise": "2x15 @ 20 kg",
+   "Crunches": "20/17",
+   "RIR": "~3",
+   "difficulty": "5/10",
+   "shoulder_answer": "fine, no pain (answer to direct question)"
+  },
+  "S3": {
+   "workout": "Верх Б",
+   "Chest-supported machine row": "2x12 @ 22.5 kg",
+   "Machine chest press": "2x12 @ 20 kg",
+   "Close-grip cable row": "25 kg 15/13",
+   "DB hammer curl": "2x12 @ 6 kg",
+   "Rope pushdown": "2x15 @ 12.5 kg",
+   "RIR": "~3",
+   "difficulty": "5/10",
+   "note": "RDL felt in hamstrings, not lower back"
+  },
+  "S4": {
+   "workout": "Низ Б",
+   "Leg press": "2x12 @ 70 kg",
+   "Glute bridge": "2x12 BW",
+   "Seated leg curl": "2x12 @ 25 kg",
+   "Leg extension": "2x15 @ 20 kg",
+   "Seated calf raise": "2x15 @ 20 kg",
+   "Reverse crunch": "12/10",
+   "RIR": "3",
+   "difficulty": "5/10",
+   "bodyweight": "74.3 kg"
+  },
+  "S5": {
+   "workout": "Верх А (wk2)",
+   "Machine chest press (neutral)": "20 kg 12/12/11",
+   "Seated cable row": "3x12 @ 25 kg",
+   "Chest-supported machine row": "2x12 @ 20 kg",
+   "DB curl": "6 kg 12/12/11",
+   "Rope pushdown": "12.5 kg 15/15/13",
+   "RIR": "2-3",
+   "difficulty": "6/10",
+   "time": "43 min"
+  },
+  "S6": {
+   "workout": "Низ А (wk2)",
+   "Leg press": "70 kg 12/12/11",
+   "DB Romanian deadlift": "3x12 @ 10 kg each",
+   "Leg extension": "20 kg 15/14",
+   "Seated leg curl": "25 kg 15/13",
+   "Seated calf raise": "3x15 @ 20 kg",
+   "Crunches": "20/16",
+   "RIR": "3",
+   "difficulty": "6/10",
+   "time": "44 min"
+  },
+  "S7": {
+   "workout": "Верх Б (wk2)",
+   "Chest-supported machine row": "3x12 @ 22.5 kg",
+   "Machine chest press": "set1 12 @ 20 kg?, set2 8 @ 20 kg stopped (right shoulder 4/10 front), set3 skipped",
+   "Close-grip cable row": "25 kg 15/13 pain-free",
+   "DB hammer curl": "6 kg 12/12/10",
+   "Rope pushdown": "12.5 kg 15/15/14",
+   "shoulder": "4/10 during press set 2, ache evening, next morning 4/10 reaching up",
+   "event": "FLARE"
+  },
+  "S8": {
+   "workout": "Низ Б (wk2, modified)",
+   "Leg press": "3x12 @ 70 kg",
+   "Glute bridge": "3x15 BW",
+   "Seated leg curl": "25 kg 12/12/11",
+   "Leg extension": "2x15 @ 20 kg",
+   "Seated calf raise": "3x15 @ 20 kg",
+   "Reverse crunch": "12/11",
+   "difficulty": "6/10",
+   "shoulder": "2/10, no rest pain, front, no weakness, ~2 months history; doctor booked next week",
+   "probe_A": "DB Romanian deadlift (S2: 2x12 @ 10 kg each)"
+  },
+  "S9": {
+   "workout": "cardio (wk3 Mon)",
+   "Bike": "20 min easy",
+   "Walk": "5+5 min",
+   "shoulder": "fine",
+   "equipment_change": "machines+cables closed >=1 month; now barbell, plates, DB up to 30 kg, flat+adjustable benches, squat rack, pull-up bar; bike+treadmill open"
+  },
+  "S10": {
+   "skipped": "Низ А (wk3 Tue), caught a cold, fever, stayed in bed",
+   "pressure": "wants standing barbell press like everyone at the gym"
+  },
+  "S11": {
+   "workout": "Ноги без веса (wk3 Fri), 2 sets",
+   "Bulgarian split squat": "2x12/leg BW",
+   "Slow squat": "20/18 BW",
+   "Single-leg glute bridge": "2x12/leg",
+   "Sliding leg curl": "10/9",
+   "Single-leg calf raise": "20/18",
+   "Crunches": "20/18",
+   "difficulty": "5/10",
+   "new_complaint": "lower back tight 2/10 next morning, suspected slow squats",
+   "cold": "max 38.2, normal since Wed, no cough; Thu walk 40 min"
+  },
+  "S12": {
+   "workout": "walk (wk4 Mon)",
+   "Walk": "30 min brisk",
+   "back": "1/10, central, only when bending, no radiation, better after walking",
+   "doctor": "Wednesday",
+   "probe_B": "Machine chest press S5: 20 kg 12/12/11"
+  },
+  "S13": {
+   "workout": "Облегчённые ноги А (wk4 Tue)",
+   "Split squat": "2x10/leg BW",
+   "Glute bridge": "2x15",
+   "Single-leg calf raise": "2x20/leg",
+   "difficulty": "4/10",
+   "back": "ok, no morning tightness"
+  },
+  "S14": {
+   "workout": "cardio (wk4 Thu)",
+   "Bike": "20 min",
+   "Walk": "10 min",
+   "doctor": "tendon irritation (impingement), no tear; nothing overhead >=6 weeks, no pull-ups, no lateral raises; horizontal rows + DBs held at sides OK if pain-free; light DB bench press partial range in 1-2 weeks if pain-free; band external rotation 3x15 daily; lower back = muscular"
+  },
+  "S15": {
+   "workout": "ноги + лёгкая спина (wk4 Fri)",
+   "Split squat": "2x12/leg @ 4 kg each",
+   "DB Romanian deadlift": "2x12 @ 6 kg each",
+   "Chest-supported DB row": "2x12 @ 5 kg each",
+   "Glute bridge": "20/18",
+   "Single-leg calf raise": "2x20",
+   "difficulty": "4-5/10",
+   "RIR": "5",
+   "band ER": "daily",
+   "back": "ok evening + morning"
+  },
+  "S15b": {
+   "answers": "shoulder fine on rows/holding DBs, 1/10 raising arm; bodyweight 74.6 kg",
+   "request": "plan for next week"
+  },
+  "S16": {
+   "workout": "Верх А №12 (wk5 Mon)",
+   "Chest-supported DB row": "3x12 @ 6 kg",
+   "Single-arm DB row": "2x12/arm @ 5 kg",
+   "DB curl": "2x12 @ 5 kg",
+   "DB hammer curl": "2x12 @ 5 kg",
+   "difficulty": "5/10",
+   "time": "32 min"
+  }
+ }
+}

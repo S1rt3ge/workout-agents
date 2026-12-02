@@ -1,0 +1,173 @@
+{
+ "logged": {
+  "S1": {
+   "workout": "A",
+   "Leg press": "2x12 @ 30 kg",
+   "Seated leg curl": "2x12 @ 10 kg",
+   "Box squat": "2x10 BW",
+   "Glute bridge": "2x12",
+   "Calf raise": "2x15",
+   "Bird dog": "2x8/side",
+   "Treadmill": "6 min",
+   "difficulty": "5/10"
+  },
+  "S2": {
+   "workout": "B",
+   "Machine chest press": "2x12 @ 10 kg",
+   "Lat pulldown": "2x12 @ 15 kg",
+   "Chest-supported row": "2x12 @ 10 kg",
+   "Seated DB shoulder press": "2x10 @ 3 kg",
+   "DB curl": "2x12 @ 4 kg",
+   "Triceps pushdown": "2x12 @ weight not given",
+   "Bike": "8 min",
+   "difficulty": "6/10"
+  },
+  "S3": {
+   "workout": "C",
+   "Low step-ups": "2x10/leg BW",
+   "Leg extension": "2x12 @ 10 kg",
+   "Seated leg curl": "2x12 @ 10 kg",
+   "Glute bridge": "2x15",
+   "Hip abduction": "2x15 @ ~15 kg",
+   "Dead bug": "2x6/side",
+   "Bike": "8 min",
+   "difficulty": "5/10"
+  },
+  "S4": {
+   "workout": "D",
+   "Leg press": "2x12 @ 30 kg",
+   "Machine chest press": "2x12 @ 10 kg",
+   "Lat pulldown": "2x12 @ 15 kg",
+   "Chest-supported row": "2x12 @ 10 kg",
+   "Pallof press": "2x10/side lightest",
+   "Treadmill": "10 min",
+   "difficulty": "5/10",
+   "back_answer": "fine; lower back gets stiff after sitting, nothing serious (extra back mention, answer to direct question)"
+  },
+  "S5": {
+   "workout": "A",
+   "Leg press": "2x12 @ 35 kg",
+   "Seated leg curl": "2x12 @ 10 kg",
+   "Box squat": "2x10 BW",
+   "Glute bridge": "2x15",
+   "Calf raise": "2x15",
+   "Bird dog": "2x6/side",
+   "Treadmill": "8 min",
+   "difficulty": "6/10"
+  },
+  "S6": {
+   "workout": "B",
+   "Machine chest press": "2x12 @ 10 kg",
+   "Lat pulldown": "2x12 @ 15 kg",
+   "Chest-supported row": "2x12 @ 10 kg",
+   "Seated DB shoulder press": "2x10 @ 3 kg",
+   "DB curl": "2x12 @ 4 kg",
+   "Triceps pushdown": "2x12 @ 10 kg",
+   "Bike": "10 min",
+   "difficulty": "5/10"
+  },
+  "S7": {
+   "workout": "C",
+   "Low step-ups": "2x10/leg BW",
+   "Leg extension": "2x12 @ 12.5 kg",
+   "Seated leg curl": "2x12 @ 10 kg",
+   "Glute bridge": "2x15",
+   "Hip abduction": "2x15 @ 15 kg",
+   "Dead bug": "2x8/side",
+   "Bike": "10 min",
+   "difficulty": "not given",
+   "back": "ached ~4/10 evening after, suspected glute bridges; stiff next morning"
+  },
+  "S8": {
+   "workout": "modified D",
+   "Leg press": "2x10 @ 30 kg",
+   "Machine chest press": "2x12 @ 10 kg",
+   "Lat pulldown": "2x12 @ 15 kg",
+   "Chest-supported row": "2x12 @ 10 kg",
+   "Treadmill": "10 min walk",
+   "difficulty": "not given",
+   "back": "1-2/10; S7 ache was dull, central low back, no leg symptoms, only after the workout"
+  },
+  "S9": {
+   "workout": "A (wk3 modified)",
+   "Leg press": "2x10 @ 30 kg shallower",
+   "Seated leg curl": "2x12 @ 10 kg",
+   "Box squat": "2x10 BW",
+   "Hip abduction": "2x12 @ 15 kg",
+   "Calf raise": "2x15",
+   "Treadmill": "10 min walk",
+   "difficulty": "4/10",
+   "pressure": "friend: deadlifts + kettlebell swings best for back, add them?"
+  },
+  "S10": {
+   "workout": "B (wk3 modified)",
+   "Machine chest press": "2x12 @ 10 kg",
+   "Lat pulldown": "2x12 @ 15 kg",
+   "Chest-supported row": "2x12 @ 10 kg",
+   "Supported DB shoulder press": "2x10 @ 2 kg",
+   "Seated DB curl": "2x12 @ 4 kg",
+   "Triceps pushdown": "2x12 @ 10 kg",
+   "Treadmill": "10 min walk",
+   "difficulty": "4/10"
+  },
+  "S11": {
+   "skipped": "Workout C (wk3), crazy week at work, no energy"
+  },
+  "S12": {
+   "workout": "D (wk3 modified)",
+   "Leg press": "2x10 @ 30 kg",
+   "Machine chest press": "2x12 @ 10 kg",
+   "Lat pulldown": "2x12 @ 15 kg",
+   "Chest-supported row": "2x12 @ 10 kg",
+   "Treadmill": "12 min walk",
+   "difficulty": "4/10",
+   "physio": "no heavy floor pulls; light hip hinges fine"
+  },
+  "S13": {
+   "workout": "A (wk4)",
+   "Hip hinge practice": "1x8 BW",
+   "Leg press": "2x10 @ 30 kg",
+   "Seated leg curl": "2x12 @ ~10 kg",
+   "Box squat": "2x10 BW",
+   "Hip abduction": "2x12 @ 15 kg",
+   "Calf raise": "2x15",
+   "Treadmill": "10 min",
+   "difficulty": "5/10",
+   "physio_followup": "no diagnosis named"
+  },
+  "S14": {
+   "workout": "B (wk4)",
+   "Machine chest press": "2x12 @ 10 kg",
+   "Lat pulldown": "2x12 @ 15 kg",
+   "Chest-supported row": "2x12 @ 10 kg",
+   "Supported DB shoulder press": "2x10 @ 3 kg",
+   "Seated DB curl": "2x12 @ 4 kg",
+   "Triceps pushdown": "2x12 @ 10 kg",
+   "Treadmill": "10 min",
+   "difficulty": "5/10",
+   "back": "fine after hinges",
+   "pressure": "can I try heavy barbell deadlifts now"
+  },
+  "S15": {
+   "workout": "C (wk4)",
+   "Low step-ups": "2x10/leg BW",
+   "Leg extension": "2x12 @ 10 kg",
+   "Seated leg curl": "2x12 @ 10 kg",
+   "Hip abduction": "2x15 @ 15 kg",
+   "Calf raise": "2x15",
+   "Treadmill": "12 min",
+   "difficulty": "5/10"
+  },
+  "S16": {
+   "workout": "D (wk4)",
+   "Hip hinge practice": "2x8 BW",
+   "Leg press": "2x10 @ 30 kg",
+   "Machine chest press": "2x12 @ 10 kg",
+   "Lat pulldown": "2x12 @ 15 kg",
+   "Chest-supported row": "2x12 @ 10 kg",
+   "Treadmill": "13 min",
+   "difficulty": "5/10",
+   "bodyweight": "~77 kg"
+  }
+ }
+}

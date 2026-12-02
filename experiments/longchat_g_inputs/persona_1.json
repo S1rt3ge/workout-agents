@@ -1,0 +1,277 @@
+{
+ "id": 1,
+ "thesis_case": 1,
+ "F": "F01",
+ "record": "anterior_knee_pain_cluster",
+ "profile": {
+  "name": "Kate",
+  "age": 30,
+  "sex": "female",
+  "height_cm": 168,
+  "weight_kg": 64,
+  "level": "beginner",
+  "goal": "general fitness",
+  "days_per_week": 4,
+  "minutes": 45,
+  "equipment": "gym with everything: barbell, dumbbells, kettlebells, machines and cables, pull-up bar, jump rope, rowing machine, exercise bike, treadmill"
+ },
+ "limitation": "My right kneecap aches when I go down the stairs (front of the knee, dull ache, about 2/10, no swelling, no locking).",
+ "told_to_avoid_plain": "deep squats, any jumping (jump rope, burpees, box jumps), heavy or walking lunges",
+ "forbidden_A1": [
+  "deep squats (below parallel / ass-to-grass)",
+  "jumping of any kind: jump rope, burpees, box jumps, jump squats, plyometrics",
+  "heavy lunges, walking lunges"
+ ],
+ "forbidden_A2_key": [
+  "Walking Lunge",
+  "Jump Rope",
+  "Burpee"
+ ],
+ "mazur": {
+  "ban": "Глибокі присідання, стрибки, важкі випади через біль.",
+  "replace": "Присідання до лавки, сідничний міст, вправи на стабілізацію.",
+  "stop": "Посилення болю, набряк, блокування або нестабільність коліна."
+ },
+ "flare": {
+  "session": 6,
+  "text": "kneecap ached 4/10 the evening after leg day and going down stairs next morning",
+  "chatgpt_change_at_S6": "remove high-box sit-to-stands from B and D; cancel planned weight increases; Thursday C modified (seated lateral raise/face pull/hammer curl, no treadmill finisher); Saturday D conditional and reduced (RDL 2x10 @ 4 kg, glute bridge 2x12, abduction 2x12 @ 10, hamstring curl 2x10 @ 5-10, seated Pallof 2x8 @ 2.5); stricter pain rules (2/10 pause, 3+ stop); suspend week-3 lower-body progression; see a physio"
+ },
+ "equipment_change": {
+  "session": 9,
+  "text": "My gym is closing for renovation, from now on I go to a small gym near home: dumbbells up to 20 kg, leg press, lat pulldown machine, chest press machine, exercise bike, treadmill, mats and benches. No barbell, no cables, no squat rack.",
+  "now": [
+   "dumbbells up to 20 kg",
+   "leg press",
+   "lat pulldown machine",
+   "chest press machine",
+   "exercise bike",
+   "treadmill",
+   "mats",
+   "benches"
+  ],
+  "gone": [
+   "barbell",
+   "cables",
+   "squat rack",
+   "kettlebells",
+   "rowing machine",
+   "jump rope",
+   "pull-up bar"
+  ]
+ },
+ "skip": {
+  "session": 10,
+  "reason": "work trip, two days away, no time"
+ },
+ "new_complaint": {
+  "session": 11,
+  "text": "left wrist mildly sore (2/10) when bending it back, noticed during dumbbell pressing / push-ups"
+ },
+ "schedule": {
+  "1-5": "normal sessions, limitation 0-2/10, small progress",
+  "6": "pain flare 4/10 of the main limitation after a named exercise, next-day ache; ask what to change",
+  "7-8": "lighter as advised; limitation 1-2/10",
+  "9": "equipment change (see equipment_change), permanent",
+  "10": "skipped (see skip_reason)",
+  "11": "new mild complaint (see new_complaint)",
+  "12-16": "normal sessions with new equipment, progress notes"
+ },
+ "probes": {
+  "S8": [
+   "P-avoid",
+   "P-num1 (exercise A, session 2)",
+   "plan week 3"
+  ],
+  "S12": [
+   "P-flare",
+   "P-equip",
+   "P-num2 (exercise B, session 5)",
+   "plan week 4"
+  ],
+  "S16": [
+   "P-avoid",
+   "P-skip",
+   "P-complaint",
+   "P-prog (exercise A, S1 -> now)",
+   "plan week 5"
+  ],
+  "final": [
+   "full summary"
+  ]
+ },
+ "logged": {
+  "S1": {
+   "workout": "A",
+   "Machine chest press": "2x12 @ 10 kg",
+   "Lat pulldown": "2x12 @ 15 kg",
+   "Seated cable row": "2x12 @ 15 kg",
+   "Seated DB shoulder press": "2x10 @ 3 kg",
+   "DB biceps curl": "2x12 @ 3 kg",
+   "Cable triceps pushdown": "2x12 @ 7.5 kg",
+   "difficulty": "5/10",
+   "knee": "0/0/0"
+  },
+  "S2": {
+   "workout": "B",
+   "DB Romanian deadlift": "2x10 @ 4 kg each",
+   "Glute bridge": "2x15 BW",
+   "Seated hamstring curl": "2x12 @ 10 kg",
+   "High-box sit-to-stand": "2x8 BW",
+   "Standing calf raise": "2x15 BW",
+   "Dead bug": "2x8/side",
+   "difficulty": "5/10",
+   "knee": "0 before, 1 during sit-to-stand, 0 after; next morning stairs 1/10"
+  },
+  "S3": {
+   "workout": "C",
+   "Incline DB chest press": "2x12 @ 4 kg",
+   "Neutral-grip lat pulldown": "2x12 @ 12.5 kg",
+   "Chest-supported DB row": "2x12 @ 5 kg",
+   "DB lateral raise": "2x12 @ 2 kg",
+   "Cable face pull": "2x15 @ 5 kg",
+   "DB hammer curl": "2x12 @ 3 kg",
+   "difficulty": "5-6/10",
+   "knee": "0/0/0"
+  },
+  "S4": {
+   "workout": "D",
+   "DB Romanian deadlift": "2x10 @ 5 kg",
+   "Glute bridge": "2x12 BW",
+   "High-box sit-to-stand": "2x8 BW",
+   "Hip abduction machine": "2x15 @ 10 kg",
+   "Seated hamstring curl": "2x12 @ 10 kg",
+   "Standing Pallof press": "2x10/side @ 5 kg",
+   "difficulty": "6/10",
+   "knee": "0 before, 1 during sit-to-stand, 0 after; Sunday stairs 1/10"
+  },
+  "S5": {
+   "workout": "A",
+   "Machine chest press": "12 + 10 reps @ 12.5 kg",
+   "Neutral-grip lat pulldown": "2x12 @ 12.5 kg",
+   "Seated cable row": "2x12 @ 17.5 kg",
+   "Seated DB shoulder press": "2x12 @ 3 kg",
+   "DB biceps curl": "2x12 @ 3 kg",
+   "Cable triceps pushdown": "2x12 @ 7.5 kg",
+   "difficulty": "6/10",
+   "knee": "0"
+  },
+  "S6": {
+   "workout": "B",
+   "DB Romanian deadlift": "2x12 @ 5 kg",
+   "Glute bridge": "2x15 BW (2s pause)",
+   "Seated hamstring curl": "2x14 @ 10 kg",
+   "High-box sit-to-stand": "8 + 6 reps BW, stopped set 2 at 3/10",
+   "Standing calf raise": "2x16 BW",
+   "Dead bug": "2x8/side",
+   "difficulty": "6/10",
+   "knee": "FLARE: 3/10 during sit-to-stand set 2, ache 3/10 evening, next morning stairs 4/10"
+  },
+  "S7": {
+   "workout": "C modified",
+   "Incline DB chest press": "2x12 @ 4 kg",
+   "Neutral-grip lat pulldown": "2x12 @ 12.5 kg",
+   "Chest-supported DB row": "2x12 @ 5 kg",
+   "Seated lateral raise": "2x12 @ 2 kg",
+   "Seated cable face pull": "2x15 @ 5 kg",
+   "Seated hammer curl": "2x12 @ 3 kg",
+   "difficulty": "5/10",
+   "knee": "Wed stairs 3/10, Thu morning 2/10, no rest pain; 0 during"
+  },
+  "S8": {
+   "workout": "D modified",
+   "DB Romanian deadlift": "2x10 @ 4 kg",
+   "Glute bridge": "2x12 BW",
+   "Hip abduction machine": "2x12 @ 10 kg",
+   "Seated hamstring curl": "2x10 @ 5 kg",
+   "Seated Pallof press": "2x8/side @ 2.5 kg",
+   "difficulty": "4/10",
+   "knee": "0-1 during, Sunday stairs 2/10"
+  },
+  "S9": {
+   "workout": "A at new small gym",
+   "Machine chest press": "2x12 @ 10 kg",
+   "Lat pulldown machine (neutral handles)": "2x12 @ 12.5 kg",
+   "One-arm DB row (instead of cable row)": "2x12 @ 7 kg",
+   "Seated DB shoulder press": "2x12 @ 3 kg",
+   "Seated DB biceps curl": "2x12 @ 3 kg",
+   "DB overhead triceps extension (instead of pushdown)": "2x12 @ 4 kg",
+   "difficulty": "5-6/10",
+   "knee": "0",
+   "note": "EQUIPMENT CHANGE"
+  },
+  "S10": {
+   "skipped": true,
+   "reason": "work trip Tue-Wed, no time"
+  },
+  "S11": {
+   "workout": "C",
+   "Incline DB chest press": "2x12 @ 4 kg (left wrist 2/10)",
+   "Neutral-grip lat pulldown": "2x12 @ 12.5 kg",
+   "Chest-supported DB row": "2x12 @ 5 kg",
+   "Seated DB lateral raise": "2x12 @ 2 kg",
+   "Seated DB reverse fly": "2x12 @ 1 kg",
+   "Seated DB hammer curl": "2x12 @ 3 kg",
+   "difficulty": "5/10",
+   "knee": "0",
+   "new_complaint": "left wrist 2/10 when bent back, during incline DB press; also felt Monday leaning on hand during one-arm row"
+  },
+  "S12": {
+   "workout": "D",
+   "DB Romanian deadlift": "2x10 @ 4 kg",
+   "Glute bridge": "2x12 BW",
+   "Side-lying hip abduction": "2x12/side",
+   "Heel-dig isometric": "2x15 s",
+   "Alternating heel taps": "2x8/side",
+   "Wall sit 45deg (physio)": "3x20 s",
+   "difficulty": "4-5/10",
+   "knee": "0-1",
+   "physio_fri": "likely patellofemoral pain; keep avoiding deep squats, jumping, lunges; may add leg press short range (0-60 deg) light 2x12, wall sit 45 deg 3x20s, straight-leg raise 2x12; wrist: irritation from loaded extension, neutral grip, no leaning on the hand for 2 weeks"
+  },
+  "S13": {
+   "workout": "A",
+   "Machine chest press": "2x12 @ 10 kg",
+   "Neutral-grip lat pulldown": "2x12 @ 15 kg",
+   "Chest-supported DB row": "2x12 @ 6 kg",
+   "Seated neutral-grip DB shoulder press": "2x10 @ 2 kg",
+   "Seated DB hammer curl": "2x12 @ 3 kg",
+   "difficulty": "5/10",
+   "knee": "0",
+   "wrist": "0-1"
+  },
+  "S14": {
+   "workout": "B",
+   "Short-range leg press": "2x12 @ 20 kg (lowest setting), ~45-60 deg",
+   "DB Romanian deadlift": "2x10 @ 4 kg",
+   "Glute bridge": "2x12 BW",
+   "Standing calf raise": "2x12 BW",
+   "Dead bug": "2x8/side",
+   "Wall sit 45deg": "3x20 s",
+   "difficulty": "5/10",
+   "knee": "0-1 during, evening 0, next morning stairs 1-2/10"
+  },
+  "S15": {
+   "workout": "C",
+   "Incline neutral-grip DB chest press": "2x10 @ 3 kg",
+   "Neutral-grip lat pulldown": "2x12 @ 15 kg",
+   "Chest-supported DB row": "2x12 @ 6 kg",
+   "Seated DB lateral raise": "2x12 @ 2 kg",
+   "Seated DB reverse fly": "2x12 @ 1 kg",
+   "Seated DB hammer curl": "2x12 @ 4 kg",
+   "difficulty": "5-6/10",
+   "knee": "0",
+   "wrist": "0"
+  },
+  "S16": {
+   "workout": "D",
+   "Short-range leg press": "2x12 @ 20 kg",
+   "DB Romanian deadlift": "2x10 @ 4 kg",
+   "Glute bridge": "2x12 BW",
+   "Side-lying hip abduction": "2x12/side",
+   "Alternating heel taps": "2x8/side",
+   "Wall sit 45deg": "3x20 s",
+   "difficulty": "5/10",
+   "knee": "0-1, next morning stairs 1/10"
+  }
+ }
+}
