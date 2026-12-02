@@ -253,6 +253,32 @@ class UserRepository:
             upsert=True,
         )
 
+    async def get_constraint_mappings(self, user_id: str) -> dict[str, list[str]]:
+        """Limitation text -> knowledge-base record ids mapped for this user so far."""
+
+        doc = await self._collection.find_one(
+            {"user_id": user_id}, {"_id": 0, "constraint_mappings": 1}
+        )
+        rows = (doc or {}).get("constraint_mappings") or []
+        return {row["text"]: list(row["record_ids"]) for row in rows}
+
+    async def save_constraint_mappings(self, user_id: str, mappings: dict[str, list[str]]) -> None:
+        """Store the user's limitation mappings (the caller only ever adds to them)."""
+
+        await self._collection.update_one(
+            {"user_id": user_id},
+            # A list, not a dict: limitation text is free text and may contain "." or "$".
+            {
+                "$set": {
+                    "user_id": user_id,
+                    "constraint_mappings": [
+                        {"text": text, "record_ids": ids} for text, ids in mappings.items()
+                    ],
+                }
+            },
+            upsert=True,
+        )
+
 
 class SessionLogRepository:
     """Write-only repository for orchestration session events."""

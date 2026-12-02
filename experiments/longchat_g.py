@@ -211,7 +211,8 @@ def plan_summary(spec, plan, plan_number):
     }
 
 
-async def run_scenario(name, spec, args, outdir, budget):
+async def run_scenario(name, spec, args, outdir, budget, client_factory=None):
+    """client_factory(plan_number) -> model client: an offline fake for tests (no API calls)."""
     out = outdir / name
     out.mkdir(parents=True, exist_ok=True)
     raw_path = out / "raw.jsonl"
@@ -265,7 +266,7 @@ async def run_scenario(name, spec, args, outdir, budget):
         if not args.deterministic and budget["spent"] + args.reserve * (budget["inflight"] + 1) > args.cap:
             raise RuntimeError(f"cap: spent ${budget['spent']:.2f}, next plan could exceed ${args.cap}")
         budget["inflight"] += 1
-        client = (
+        client = client_factory(plan_number) if client_factory else (
             MeasuredAnthropic(api_key=anthropic_api_key(), version=ANTHROPIC_VERSION, effort=ANTHROPIC_EFFORT,
                               base_url=ANTHROPIC_BASE_URL, timeout=600, raw_path=raw_path, seed=20261202,
                               temperature=0.2, num_ctx=32768, num_predict=12288, num_thread=8)

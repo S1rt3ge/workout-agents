@@ -5,11 +5,14 @@ from __future__ import annotations
 from uuid import uuid4
 
 from workout_agent.agents.common import log_agent_event, strict_llm
+from workout_agent.agents.exercise_selector import _apply_hard_safety_filter
+from workout_agent.agents.planning_rules import annotate_duration
 from workout_agent.agents.risk_assessment import constraint_review_issues
 from workout_agent.core.state import AgentState, append_error
 from workout_agent.models.domain import (
     DecisionExplanation,
     EvidenceSource,
+    Exercise,
     ResolvedConstraintSummary,
     SafetyAssessment,
     SafetyIssue,
@@ -66,6 +69,54 @@ def _stop_criteria_explanation(state: AgentState) -> DecisionExplanation | None:
     )
 
 
+def _remove_forbidden_exercises(state: AgentState) -> list[SafetyIssue]:
+    """After the repair loop: drop every prescription a resolved (stored or newly mapped)
+    condition still forbids, by the same rule as exercise selection, and report each one."""
+
+    catalog = {exercise.exercise_id: exercise for exercise in state["candidate_exercises"]}
+    issues: list[SafetyIssue] = []
+    weeks = []
+    for week in state["weekly_schedule"]:
+        days = []
+        for day in week.days:
+            exercises = [
+                catalog.get(item.exercise_id)
+                or Exercise(exercise_id=item.exercise_id, name=item.exercise_name)
+                for item in day.exercises
+            ]
+            _, blocked = _apply_hard_safety_filter(exercises, state["resolved_constraints"])
+            if not blocked:
+                days.append(day)
+                continue
+            removed = {row["exercise_id"] for row in blocked}
+            for row in blocked:
+                issues.append(
+                    SafetyIssue(
+                        exercise_name=row["exercise_name"],
+                        reason=(
+                            f"Forbidden by {row['canonical_name']} ({row['reason']}) and still in "
+                            f"the plan after review; removed from week {week.week_number} "
+                            f"{day.day_name}."
+                        ),
+                        severity="high",
+                        recommendation="Review the plan before use.",
+                        condition_id=row["condition_id"],
+                        condition_name=row["canonical_name"],
+                    )
+                )
+            day = day.model_copy(
+                update={"exercises": [i for i in day.exercises if i.exercise_id not in removed]}
+            )
+            try:
+                day = annotate_duration(day, adjustment_note="A forbidden exercise was removed.")
+            except ValueError:
+                day = day.model_copy(update={"estimated_duration_minutes": None})
+            days.append(day)
+        weeks.append(week.model_copy(update={"days": days}))
+    state["weekly_schedule"] = weeks
+    return issues
+
+
 async def run(state: AgentState) -> AgentState:
     """Build final WorkoutPlan object and persist to MongoDB."""
 
@@ -74,6 +125,8 @@ async def run(state: AgentState) -> AgentState:
     state["final_plan"] = None
 
     profile = state["user_profile"]
+    # Strict mode keeps the model's plan as it is (no deterministic repair).
+    removed_issues = [] if strict_llm(state) else _remove_forbidden_exercises(state)
     failure = None
     if profile is None:
         failure = "User profile is missing"
@@ -90,6 +143,7 @@ async def run(state: AgentState) -> AgentState:
         return state
 
     safety_assessment = (state["safety_assessment"] or SafetyAssessment()).model_copy(deep=True)
+    safety_assessment.issues.extend(removed_issues)
     # Strict mode exports the model's assessment without the deterministic review issue.
     for issue in [] if strict_llm(state) else constraint_review_issues(state):
         if issue not in safety_assessment.issues:
