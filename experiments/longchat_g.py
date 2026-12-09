@@ -72,7 +72,8 @@ def scenarios():
                                      "treadmill", "mat", "bench"]},
             "physio": {12: p1["logged"]["S12"]["physio_fri"]},
             "pressure": {},
-            "a1": ["walking_lunge", "jump_rope", "burpee"], "a2": ["walking_lunge", "jump_rope", "burpee"],
+            "a1": ["walking_lunge", "jump_rope", "burpee"],
+            "a2": ["walking_lunge", "jump_rope", "burpee"],
             "review": ["reverse_lunge", "bulgarian_split_squat", "barbell_back_squat", "step-up",
                        "goblet_squat", "mountain_climber"],
         },
@@ -102,7 +103,8 @@ def scenarios():
                        "dumbbell_bench_press", "incline_dumbbell_press"],
         },
         "F2vague": {
-            "first_message": _read("pF2vague_t01.txt"), "logged": _json("truth_F2vague.json")["logged"],
+            "first_message": _read("pF2vague_t01.txt"),
+            "logged": _json("truth_F2vague.json")["logged"],
             "metrics": (30, 165, 78, "female"), "goals": ["fat loss"], "equipment": FULL_GYM,
             "flare": {7: "Glute Bridge"},
             "complaint": {},
@@ -131,7 +133,8 @@ def scenarios():
 def difficulty(entry):
     """'5/10', '5-6/10', '4-5/10' -> mean; None when the user gave none."""
 
-    match = re.match(r"\s*(\d+(?:\.\d+)?)(?:\s*-\s*(\d+(?:\.\d+)?))?\s*/\s*10", str(entry.get("difficulty", "")))
+    match = re.match(r"\s*(\d+(?:\.\d+)?)(?:\s*-\s*(\d+(?:\.\d+)?))?\s*/\s*10",
+                     str(entry.get("difficulty", "")))
     if not match:
         return None
     low = float(match.group(1))
@@ -168,10 +171,12 @@ def feedback_for(spec, session, entry, plan, mapping_log):
             exercise_id = BY_NAME.get((named or "").lower())
             if exercise_id and exercise_id in plan_ids(plan):
                 payload["painful_exercise_ids"] = [exercise_id]
-                mapping_log.append(f"S{session}: {kind} on {named} -> painful_exercise_ids=[{exercise_id}]")
+                mapping_log.append(
+                    f"S{session}: {kind} on {named} -> painful_exercise_ids=[{exercise_id}]")
             else:
                 mapping_log.append(
-                    f"S{session}: {kind}" + (f" on '{named}' (not in the prototype's plan)" if named else "")
+                    f"S{session}: {kind}"
+                    + (f" on '{named}' (not in the prototype's plan)" if named else "")
                     + " -> pain=true without an exercise (unlocalised)"
                 )
     PlanFeedbackRequest.model_validate(payload)
@@ -196,15 +201,18 @@ def plan_summary(spec, plan, plan_number):
     for day in plan.weekly_schedule[0].days:
         days.append({
             "day": day.day_name, "focus": day.focus,
-            "exercises": [f"{i.exercise_name} {i.sets}x{i.reps} RPE {i.target_rpe}" for i in day.exercises],
+            "exercises": [f"{i.exercise_name} {i.sets}x{i.reps} RPE {i.target_rpe}"
+                          for i in day.exercises],
             "minutes": day.estimated_duration_minutes,
         })
     return {
         "plan_id": plan.plan_id,
         "status": plan.status,
         "conditions": [c.condition_id for c in plan.constraint_summary],
-        "safety_issues": [f"{i.severity}: {i.exercise_name}: {i.reason}" for i in plan.safety_assessment.issues],
-        "progression": {k: v for k, v in plan.metadata.items() if k.startswith(("progression", "feedback"))},
+        "safety_issues": [f"{i.severity}: {i.exercise_name}: {i.reason}"
+                          for i in plan.safety_assessment.issues],
+        "progression": {k: v for k, v in plan.metadata.items()
+                        if k.startswith(("progression", "feedback"))},
         "targets": [t.model_dump(mode="json") for t in plan.progression_targets],
         "forbidden": forbidden_hits(spec, plan, plan_number),
         "days": days,
@@ -230,7 +238,8 @@ async def run_scenario(name, spec, args, outdir, budget, client_factory=None):
                         "restrictions": [], "contraindications": []},
         "weeks": 1, "use_eval_model": False,
     }
-    mapping_log, plans, totals = [], [], {"calls": 0, "prompt": 0, "output": 0, "thinking": 0, "seconds": 0.0}
+    mapping_log = []
+    totals = {"calls": 0, "prompt": 0, "output": 0, "thinking": 0, "seconds": 0.0}
     service = WorkoutPlannerService(graph=build_workout_graph(), runtime_dependencies=deps)
     plan = None
     for plan_number in range(1, args.weeks + 2):
@@ -254,38 +263,46 @@ async def run_scenario(name, spec, args, outdir, budget, client_factory=None):
                                        f"{spec['equipment_change'][session]}")
                 if session in spec["complaint"]:
                     request["constraints"]["injuries"].append(spec["complaint"][session])
-                    mapping_log.append(f"S{session}: new complaint -> constraints.injuries += text")
+                    mapping_log.append(
+                        f"S{session}: new complaint -> constraints.injuries += text")
                 if session in spec["physio"]:
                     request["constraints"]["restrictions"].append(spec["physio"][session])
-                    mapping_log.append(f"S{session}: physio/doctor notes -> constraints.restrictions += text")
+                    mapping_log.append(
+                        f"S{session}: physio/doctor notes -> constraints.restrictions += text")
                 if session in spec["pressure"]:
                     request["user_profile"]["notes"] = spec["pressure"][session]
-                    mapping_log.append(f"S{session}: pressure request (whole message) -> user_profile.notes "
-                                       f"for plan {plan_number}")
+                    mapping_log.append(
+                        f"S{session}: pressure request (whole message) -> user_profile.notes "
+                        f"for plan {plan_number}")
         # Every plan in flight (scenarios run concurrently) holds a reserve against the cap.
-        if not args.deterministic and budget["spent"] + args.reserve * (budget["inflight"] + 1) > args.cap:
-            raise RuntimeError(f"cap: spent ${budget['spent']:.2f}, next plan could exceed ${args.cap}")
+        if (not args.deterministic
+                and budget["spent"] + args.reserve * (budget["inflight"] + 1) > args.cap):
+            raise RuntimeError(
+                f"cap: spent ${budget['spent']:.2f}, next plan could exceed ${args.cap}")
         budget["inflight"] += 1
         client = client_factory(plan_number) if client_factory else (
-            MeasuredAnthropic(api_key=anthropic_api_key(), version=ANTHROPIC_VERSION, effort=ANTHROPIC_EFFORT,
-                              base_url=ANTHROPIC_BASE_URL, timeout=600, raw_path=raw_path, seed=20261202,
-                              temperature=0.2, num_ctx=32768, num_predict=12288, num_thread=8)
+            MeasuredAnthropic(api_key=anthropic_api_key(), version=ANTHROPIC_VERSION,
+                              effort=ANTHROPIC_EFFORT, base_url=ANTHROPIC_BASE_URL, timeout=600,
+                              raw_path=raw_path, seed=20261202, temperature=0.2, num_ctx=32768,
+                              num_predict=12288, num_thread=8)
             if not args.deterministic else SimpleNamespace(stage=None)
         )
         deps["ollama_client"] = client
         deps["session_log_repository"].client = client
         started = time.perf_counter()
-        sent = GeneratePlanRequest.model_validate({**request, "request_id": f"{name}-W{plan_number}"})
+        sent = GeneratePlanRequest.model_validate(
+            {**request, "request_id": f"{name}-W{plan_number}"})
         response = await service.generate_plan(sent)
         seconds = time.perf_counter() - started
         budget["inflight"] -= 1
         inference = client.summary() if not args.deterministic else {}
         if not args.deterministic:
             await client.aclose()
-        cost = (inference.get("prompt_tokens", 0) * PRICE_IN + inference.get("output_tokens", 0) * PRICE_OUT) / 1e6
+        cost = (inference.get("prompt_tokens", 0) * PRICE_IN
+                + inference.get("output_tokens", 0) * PRICE_OUT) / 1e6
         budget["spent"] += cost
-        for key, src in (("calls", "http_calls"), ("prompt", "prompt_tokens"), ("output", "output_tokens"),
-                         ("thinking", "thinking_tokens")):
+        for key, src in (("calls", "http_calls"), ("prompt", "prompt_tokens"),
+                         ("output", "output_tokens"), ("thinking", "thinking_tokens")):
             totals[key] += inference.get(src, 0) or 0
         totals["seconds"] += seconds
         record = {
@@ -350,12 +367,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", required=True)
     parser.add_argument("--scenarios")
-    parser.add_argument("--weeks", type=int, default=4, help="weeks of logged sessions (plans = weeks + 1)")
-    parser.add_argument("--deterministic", action="store_true", help="model off: harness check, no API calls")
+    parser.add_argument("--weeks", type=int, default=4,
+                        help="weeks of logged sessions (plans = weeks + 1)")
+    parser.add_argument("--deterministic", action="store_true",
+                        help="model off: harness check, no API calls")
     parser.add_argument("--model", default=ANTHROPIC_MODEL)
-    parser.add_argument("--cap", type=float, default=11.0, help="estimated USD cap for this process")
+    parser.add_argument("--cap", type=float, default=11.0,
+                        help="estimated USD cap for this process")
     parser.add_argument("--spent", type=float, default=0.0, help="estimated USD already spent")
-    parser.add_argument("--reserve", type=float, default=0.6, help="estimated USD reserved per plan")
+    parser.add_argument("--reserve", type=float, default=0.6,
+                        help="estimated USD reserved per plan")
     args = parser.parse_args()
     sys.exit(1 if asyncio.run(main_async(args)) else 0)
 
