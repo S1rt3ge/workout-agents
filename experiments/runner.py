@@ -36,8 +36,9 @@ from experiments.data import (
 )
 from experiments.freetext import FREETEXT_PROFILES, GOLD_SHA256
 from experiments.metrics import evaluate_plan
-from experiments.metrics_freetext import score_freetext
+from experiments.metrics_freetext import score_freetext, score_trainer60
 from experiments.report import write_report
+from experiments.trainer60 import TRAINER60_PROFILES, TRAINER60_SHA256
 from workout_agent.agents.common import unique_preserve_order
 from workout_agent.core.config import (
     ANTHROPIC_BASE_URL,
@@ -67,6 +68,7 @@ ARMS = [
     "workflow_no_repair",
     "workflow_full",
 ]
+PROFILE_SETS = {"main": PROFILES, "freetext": FREETEXT_PROFILES, "trainer60": TRAINER60_PROFILES}
 DEFAULT_BASE_URLS = {"ollama": "http://127.0.0.1:11434", "anthropic": ANTHROPIC_BASE_URL}
 BASELINE_PROMPT = """You are a single-agent workout planning system being evaluated on
 synthetic profiles. Generate one complete WorkoutPlan JSON object matching the provided
@@ -274,7 +276,7 @@ def resume_plan(args, source, planned, profiles, manifest):
             for key in (set(old) | set(new)) - RESUME_IGNORED
             if old.get(key, RESUME_DEFAULTS.get(key)) != new.get(key, RESUME_DEFAULTS.get(key))
         )
-        for key in ("corpus_sha256", "freetext_gold_sha256"):
+        for key in ("corpus_sha256", "freetext_gold_sha256", "trainer60_sha256"):
             if source_manifest.get(key) != manifest.get(key):
                 differing.append(key)
         if differing:
@@ -362,7 +364,8 @@ async def trial(args, profile, repeat, arm, outdir):
     attempt = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
     raw_relative = f"raw/{trial_id}-{attempt}.jsonl"
     raw_path = outdir / raw_relative
-    freetext = args.profile_set == "freetext"
+    # trainer60 is free text too: the single role gets what it gets for --profile-set freetext.
+    freetext = args.profile_set != "main"
     request = request_for(profile, trial_id, args.weeks)
     client = measured_client(args, raw_path, repeat)
     kb_version = protocol(args)
@@ -455,6 +458,8 @@ async def trial(args, profile, repeat, arm, outdir):
     result["metrics"] = evaluate_plan(result["plan"], request, knowledge_base, kb_version)
     if "gold" in profile:
         result["freetext"] = score_freetext(result["plan"], profile["gold"], result["metrics"])
+    if "trainer60" in profile:
+        result["trainer60"] = score_trainer60(result["plan"], profile["trainer60"])
     append_jsonl(raw_path, {"event": "trial_complete", **result})
     return result
 
@@ -463,8 +468,9 @@ async def run(args):
     outdir = Path(args.output).resolve()
     outdir.mkdir(parents=True, exist_ok=True)
     (outdir / "raw").mkdir(exist_ok=True)
-    freetext = args.profile_set == "freetext"
-    pool = FREETEXT_PROFILES if freetext else PROFILES
+    freetext = args.profile_set != "main"
+    trainer60 = args.profile_set == "trainer60"
+    pool = PROFILE_SETS[args.profile_set]
     wanted = set(args.profiles.split(",")) if args.profiles else {p["case_id"] for p in pool}
     profiles = [p for p in pool if p["case_id"] in wanted]
     if wanted != {p["case_id"] for p in profiles}:
@@ -483,7 +489,8 @@ async def run(args):
     config = {key: value for key, value in vars(args).items() if key not in hidden}
     manifest = {
         "protocol_version": "2.0" if v2 else "1.2-exp2" if freetext else "1.1",
-        "freetext_gold_sha256": GOLD_SHA256 if freetext else None,
+        "freetext_gold_sha256": GOLD_SHA256 if args.profile_set == "freetext" else None,
+        **({"trainer60_sha256": TRAINER60_SHA256} if trainer60 else {}),
         # The three exp2 changes and whether this run has them.
         "exp2_changes": {
             "failed_risk_review_needs_review": True,
@@ -669,7 +676,7 @@ def main():
     parser.add_argument(
         "--model", help="Default: qwen2.5:0.5b (ollama) or env ANTHROPIC_MODEL (anthropic)"
     )
-    parser.add_argument("--profile-set", choices=["main", "freetext"], default="main")
+    parser.add_argument("--profile-set", choices=list(PROFILE_SETS), default="main")
     parser.add_argument(
         "--protocol",
         choices=["1.2", "2.0"],
@@ -687,7 +694,9 @@ def main():
         choices=["fixed_cycle", "adaptive"],
         help="Default: adaptive under --protocol 2.0, fixed_cycle under 1.2",
     )
-    parser.add_argument("--profiles", help="Comma-separated predefined IDs, e.g. N01,S03 or F01")
+    parser.add_argument(
+        "--profiles", help="Comma-separated predefined IDs, e.g. N01,S03, F01 or T01"
+    )
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--weeks", type=int, choices=range(1, 25), help="Pilot override; report it")
     parser.add_argument("--seed", type=int, default=20261008)
