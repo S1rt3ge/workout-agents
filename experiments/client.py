@@ -8,6 +8,8 @@ import time
 from datetime import UTC, datetime
 from pathlib import Path
 
+import httpx
+
 from workout_agent.services.anthropic_client import (
     ANTHROPIC_MESSAGES_PATH,
     anthropic_headers,
@@ -22,6 +24,15 @@ FATAL_STATUSES = {400, 401, 403, 404}
 MAX_TRIES = 5
 RETRY_BASE_SECONDS = 2.0
 MAX_RETRY_WAIT_SECONDS = 300.0
+# No answer at all (network outage, dropped connection, timeout): retried with a longer
+# backoff (5, 10, 20, 40 s), then this call fails and the role takes its fallback, as before.
+# Never retried: an answer that is not valid JSON or fails the schema.
+TRANSIENT_TRANSPORT_ERRORS = (
+    httpx.TimeoutException,
+    httpx.NetworkError,
+    httpx.RemoteProtocolError,
+)
+TRANSPORT_RETRY_BASE_SECONDS = 5.0
 
 
 class ProviderApiError(RuntimeError):
@@ -164,10 +175,21 @@ class MeasuredOllama(OllamaClient):
         return result.get("message", {}).get("content", "")
 
     async def _post(self, payload, call):
-        """POST with retries on 429/5xx (honouring retry-after); raise on any error answer."""
+        """POST with retries on 429/5xx (honouring retry-after) and on transport errors;
+        raise on any other error answer."""
 
         for attempt in range(1, MAX_TRIES + 1):
-            response = await self._client.post(self.chat_path, json=payload)
+            try:
+                response = await self._client.post(self.chat_path, json=payload)
+            except TRANSIENT_TRANSPORT_ERRORS as exc:
+                if attempt == MAX_TRIES:
+                    raise
+                wait = min(
+                    TRANSPORT_RETRY_BASE_SECONDS * 2 ** (attempt - 1), MAX_RETRY_WAIT_SECONDS
+                )
+                error = f"{type(exc).__name__}: {exc}"
+                await self._retry(call, {"attempt": attempt, "error": error, "wait_seconds": wait})
+                continue
             call["http_status"] = response.status_code
             if response.is_success:
                 return response
@@ -176,21 +198,25 @@ class MeasuredOllama(OllamaClient):
                 raise_for_api_status(
                     response, fatal=retryable or response.status_code in FATAL_STATUSES
                 )
-            wait = retry_wait_seconds(response, attempt)
-            retry = {
-                "attempt": attempt,
-                "http_status": response.status_code,
-                "api_error": api_error_body(response),
-                "wait_seconds": wait,
-            }
-            call.setdefault("retries", []).append(retry)
-            call["retry_wait_seconds"] = call.get("retry_wait_seconds", 0) + wait
-            append_jsonl(
-                self.raw_path,
-                {"call_index": call["call_index"], "stage": call["stage"], "event": "http_retry"}
-                | retry,
+            await self._retry(
+                call,
+                {
+                    "attempt": attempt,
+                    "http_status": response.status_code,
+                    "api_error": api_error_body(response),
+                    "wait_seconds": retry_wait_seconds(response, attempt),
+                },
             )
-            await self.sleep(wait)
+
+    async def _retry(self, call, retry):
+        call.setdefault("retries", []).append(retry)
+        call["retry_wait_seconds"] = call.get("retry_wait_seconds", 0) + retry["wait_seconds"]
+        append_jsonl(
+            self.raw_path,
+            {"call_index": call["call_index"], "stage": call["stage"], "event": "http_retry"}
+            | retry,
+        )
+        await self.sleep(retry["wait_seconds"])
 
     async def chat(self, *, model, system_prompt, user_prompt, temperature=0.2):
         if self.fatal_error is not None:
