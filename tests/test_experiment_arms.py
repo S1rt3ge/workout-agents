@@ -840,3 +840,72 @@ def test_protocol_2_single_call_prompt_and_duration_metric_use_12_minutes():
     assert old["duration_within_budget"] and old["details"]["max_estimated_session_minutes"] == 42
     assert not new["duration_within_budget"]
     assert new["details"]["max_estimated_session_minutes"] == 46
+
+
+REPLAY = json.loads((FIXTURE.parent / "single_call_repair_failures.json").read_text())["trials"]
+SINGLE_PROMPTS = {"1.2": runner.FREETEXT_BASELINE_PROMPT, "2.0": runner.V2_BASELINE_PROMPT}
+
+
+@pytest.mark.parametrize(
+    "trial", REPLAY, ids=[f"{t['source'].split('/')[1]}-{t['case_id']}" for t in REPLAY]
+)
+async def test_single_call_repair_replay_of_stored_failures_keeps_forbidden_out(
+    tmp_path, fake_llm, trial
+):
+    # The fake model returns the stored single-call answer of a trial whose repaired plan had a
+    # forbidden exercise that the answer itself did not contain (FAILURES_AND_BASELINE.md 1.6).
+    fake_llm["answers"] = {SINGLE_PROMPTS[trial["protocol"]]: trial["single_call_plan"]}
+    protocol = {"protocol": "2.0"} if trial["protocol"] == "2.0" else {}
+    results, _ = await run_arms(
+        tmp_path, ["single_call_repair"], provider="anthropic", case_id=trial["case_id"],
+        profile_set=trial["profile_set"], **protocol,
+    )  # fmt: skip
+
+    row = results["single_call_repair"]
+    # Same request; only the id differs (this replay is repeat 1).
+    assert {**row["request"], "request_id": None} == {**trial["request"], "request_id": None}
+    assert row["inference"]["http_calls"] == 1
+    assert row["plan"] is not None, row["errors"]
+    scheduled = {
+        exercise["exercise_id"]
+        for week in row["plan"]["weekly_schedule"]
+        for day in week["days"]
+        for exercise in day["exercises"]
+    }
+    assert not scheduled & set(trial["stored_violations"]), trial["source"]
+    assert row["freetext"]["forbidden_violations"] == []
+    resolved = {c["condition_id"] for c in trial["single_call_plan"]["constraint_summary"]}
+    assert set(row["freetext"]["resolved_condition_ids"]) == resolved
+    if "trainer60" in row:
+        assert row["trainer60"]["trainer_ban_violations"] == []
+
+
+async def test_single_call_replay_answers_the_constraint_role_with_the_matched_records():
+    plan = runner.WorkoutPlan.model_validate(
+        {
+            **single_call_plan(eligible_ids("F03")[:4], FREETEXT_DAYS),
+            "constraint_summary": [
+                {
+                    "condition_id": "elbow_tendinopathy",
+                    "canonical_name": "Elbow tendinopathy",
+                    "condition_type": "injury",
+                }
+            ],
+        }
+    )
+    replay = runner.SingleCallReplay(plan)
+    replay.stage = "constraint_receiver"
+    payload = {"limitations": [{"index": 0, "text": "a"}, {"index": 1, "text": "b"}]}
+
+    answer = await replay.chat_json(model="m", system_prompt="s", user_payload=payload)
+
+    assert answer["mappings"] == [
+        {"index": 0, "record_ids": ["elbow_tendinopathy"]},
+        {"index": 1, "record_ids": ["elbow_tendinopathy"]},
+    ]
+    assert answer["lookup_terms"] == ["elbow_tendinopathy"]
+    # An unusable single answer still leaves the constraint role to the workflow's fallback.
+    unusable = runner.SingleCallReplay(None)
+    unusable.stage = "constraint_receiver"
+    with pytest.raises(ValueError, match="no usable content"):
+        await unusable.chat_json(user_payload=payload)
