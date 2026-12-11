@@ -186,13 +186,20 @@ class SingleCallReplay:
     progression, status assessment) to the single call's answer. A role the plan says
     nothing about, or every role when the answer was unusable, takes the workflow's
     fallback, as it would after a failed model call.
+
+    The constraint role gets the records of the plan's constraint_summary, so the records the
+    single call matched filter the candidates exactly as the workflow's own mapping does.
     """
 
     def __init__(self, plan: WorkoutPlan | None):
         self.stage = None
         self.answers = {}
+        self.record_ids = None
         if plan is None:
             return
+        self.record_ids = unique_preserve_order(
+            [constraint.condition_id for constraint in plan.constraint_summary]
+        )
         first_week = plan.weekly_schedule[0].days if plan.weekly_schedule else []
         self.answers = {
             "exercise_selector": {
@@ -222,7 +229,19 @@ class SingleCallReplay:
             },
         }
 
-    async def chat_json(self, **_):
+    async def chat_json(self, *, user_payload=None, **_):
+        if self.stage == "constraint_receiver" and self.record_ids is not None:
+            # The answer has no per-limitation mapping, so every limitation gets all its
+            # records (the frozen profile sets have one limitation each). Catalog mapping
+            # (protocol 2.0) reads mappings; exact mapping (1.2) reads lookup_terms.
+            limitations = (user_payload or {}).get("limitations", [])
+            return {
+                "mappings": [
+                    {"index": item["index"], "record_ids": self.record_ids}
+                    for item in limitations
+                ],
+                "lookup_terms": self.record_ids,
+            }
         if self.stage not in self.answers:
             raise ValueError(f"The single-call answer has no usable content for {self.stage}")
         return self.answers[self.stage]
@@ -242,7 +261,6 @@ async def single_call_repair(
         plan = None
         errors.append({"agent": "single_call", "message": f"{type(exc).__name__}: {exc}"})
     replay = SingleCallReplay(plan)
-    # Catalog mapping has no single-call answer to replay, so it takes the exact fallback.
     dependencies = runtime(
         replay, model=model, protocol=kb_version, progression_mode=progression_mode
     )
