@@ -926,16 +926,27 @@ async def run(state: AgentState) -> AgentState:
     resolved_constraints = state["resolved_constraints"]
     # The role's model answer has no exercise-to-day assignment, so routing still assigns
     # exercises; strict mode drops only its constraint-based exercise filters.
-    weekly_schedule = _chunk_exercises_by_day(
-        day_templates,
-        state["requested_weeks"],
-        selected_exercises,
-        knee_sensitive=not strict
+    sensitivity = {
+        "knee_sensitive": not strict
         and _has_knee_constraint(state["constraints"], resolved_constraints),
-        shoulder_sensitive=not strict
+        "shoulder_sensitive": not strict
         and _has_shoulder_constraint(state["constraints"], resolved_constraints),
-        pressure_sensitive=not strict
+        "pressure_sensitive": not strict
         and _has_pressure_constraint(state["constraints"], resolved_constraints),
+    }
+    if not strict:
+        # A focus no selected exercise serves (Pull with bodyweight only, S02) becomes a
+        # full-body day instead of an empty session that fails the whole plan.
+        day_templates = [
+            template
+            if enforce_day_routing(
+                template.focus, selected_exercises, selected_exercises, **sensitivity
+            )
+            else template.model_copy(update={"focus": "Full Body"})
+            for template in day_templates
+        ]
+    weekly_schedule = _chunk_exercises_by_day(
+        day_templates, state["requested_weeks"], selected_exercises, **sensitivity
     )
 
     if not weekly_schedule:

@@ -1010,3 +1010,23 @@ async def test_schema_output_off_keeps_json_mode_and_other_arms_never_send_a_sch
     bodies = model_requests(fake_llm)
     assert all(body["format"] == "json" for body in bodies if "format" in body)
     assert not any("format" in body.get("output_config", {}) for body in bodies)
+
+
+@pytest.mark.parametrize(
+    "case_id, profile_set",
+    [
+        ("S02", "main"),
+        *[(case, "trainer60") for case in ("T18", "T31", "T33", "T37", "T45", "T50", "T60")],
+    ],
+)
+async def test_model_off_control_fills_every_session(tmp_path, case_id, profile_set):
+    # FAILURES_AND_BASELINE.md 1.1/1.10: these failed with "Selected exercises could not fill
+    # every scheduled training session" because a day focus had no eligible exercise.
+    protocol = {"protocol": "2.0"} if profile_set == "trainer60" else {}
+    results, _ = await run_arms(
+        tmp_path, ["deterministic"], case_id=case_id, profile_set=profile_set, **protocol
+    )
+
+    row = results["deterministic"]
+    assert row["generation_status"] != "failed", row["errors"]
+    assert row["metrics"]["schedule_complete"], row["metrics"]

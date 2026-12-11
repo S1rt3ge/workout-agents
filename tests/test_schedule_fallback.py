@@ -8,7 +8,7 @@ import pytest
 from workout_agent.agents import schedule_maker
 from workout_agent.core.state import AgentState, build_initial_state
 from workout_agent.models.api import GeneratePlanRequest
-from workout_agent.models.domain import Exercise
+from workout_agent.models.domain import ConstraintProfile, Exercise
 
 
 def make_state(days: int, preferred_days: list[str] | None = None) -> AgentState:
@@ -146,8 +146,9 @@ async def test_unfillable_session_discards_entire_schedule() -> None:
     state = make_state(3)
     await schedule_maker.run(state)
     assert state["weekly_schedule"]
-    # A push-only pool cannot fill the pull and lower sessions after reselection.
-    state["candidate_exercises"] = [Exercise(exercise_id="bench", name="Bench Press")]
+    # After reselection the only exercise is barred by the shoulder limitation on every day.
+    state["constraints"] = ConstraintProfile(injuries=["shoulder pain"])
+    state["candidate_exercises"] = [Exercise(exercise_id="ohp", name="Overhead Press")]
 
     await schedule_maker.run(state)
 
@@ -155,3 +156,19 @@ async def test_unfillable_session_discards_entire_schedule() -> None:
     assert state["errors"][-1].message == (
         "Selected exercises could not fill every scheduled training session"
     )
+
+
+async def test_focus_without_exercises_becomes_a_full_body_day() -> None:
+    # S02: body weight only, so the default Pull day had no exercise and the plan failed.
+    state = make_state(3)
+    state["candidate_exercises"] = [
+        Exercise(exercise_id=name.lower(), name=name, category="strength")
+        for name in ["Push-Up", "Bodyweight Squat", "Plank", "Glute Bridge", "Dead Bug"]
+    ]
+
+    await schedule_maker.run(state)
+
+    assert not state["errors"]
+    [week, _] = state["weekly_schedule"]
+    assert [day.focus for day in week.days] == ["Push", "Full Body", "Lower Body"]
+    assert all(day.exercises for day in week.days)
