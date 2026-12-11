@@ -133,6 +133,8 @@ def fake_llm(monkeypatch):
 
     def text_for(system_prompt):
         answer = fake["answers"][system_prompt]
+        if isinstance(answer, list):  # successive answers to repeated requests
+            answer = answer.pop(0)
         return answer if isinstance(answer, str) else json.dumps(answer)
 
     def handler(request):
@@ -210,6 +212,7 @@ async def test_every_arm_runs_end_to_end_on_one_profile(tmp_path, fake_llm, prov
         "single_agent": 1,
         "single_call": 1,
         "single_call_repair": 1,
+        "single_call_strict": 1,
         "multi_agent": WORKFLOW_ROLE_CALLS,
         "workflow_full": WORKFLOW_ROLE_CALLS,
         "workflow_no_repair": WORKFLOW_ROLE_CALLS,
@@ -508,6 +511,7 @@ async def test_every_arm_runs_a_freetext_profile_and_is_scored(tmp_path, fake_ll
         "single_agent": 1,
         "single_call": 1,
         "single_call_repair": 1,
+        "single_call_strict": 1,
         "multi_agent": workflow_calls,
         "workflow_full": workflow_calls,
         "workflow_no_repair": workflow_calls,
@@ -526,7 +530,8 @@ async def test_every_arm_runs_a_freetext_profile_and_is_scored(tmp_path, fake_ll
         assert scored["gold_condition_resolved"] is True, arm
         assert scored["forbidden_violations"] == [], arm
         assert scored["gcc_pass"] is True, (arm, results[arm]["metrics"])
-    for arm in ["single_agent", "single_call"]:
+    # single_call_strict protects the format only; it repairs nothing.
+    for arm in ["single_agent", "single_call", "single_call_strict"]:
         assert results[arm]["freetext"]["forbidden_violations"] == ["burpee"], arm
         assert results[arm]["freetext"]["gcc_pass"] is False, arm
 
@@ -538,7 +543,7 @@ async def test_every_arm_runs_a_freetext_profile_and_is_scored(tmp_path, fake_ll
         "respect every other stated restriction;",
     ]
     single_requests = sent_messages(fake_llm, runner.FREETEXT_BASELINE_PROMPT)
-    assert len(single_requests) == 3  # single_agent, single_call, single_call_repair
+    assert len(single_requests) == 4  # single_agent, single_call, _repair, _strict
     assert len(MEDICAL_CONSTRAINTS) == 14
     for payload in single_requests:
         assert payload["medical_knowledge"] == json.loads(json.dumps(MEDICAL_CONSTRAINTS))
@@ -909,3 +914,99 @@ async def test_single_call_replay_answers_the_constraint_role_with_the_matched_r
     unusable.stage = "constraint_receiver"
     with pytest.raises(ValueError, match="no usable content"):
         await unusable.chat_json(user_payload=payload)
+
+
+def model_requests(fake):
+    return [
+        json.loads(request.content)
+        for request in fake["requests"]
+        if request.url.path in {"/api/chat", "/v1/messages"}
+    ]
+
+
+def schema_nodes(schema):
+    """Every dict inside a JSON schema."""
+
+    if isinstance(schema, dict):
+        yield schema
+        for value in schema.values():
+            yield from schema_nodes(value)
+    elif isinstance(schema, list):
+        for value in schema:
+            yield from schema_nodes(value)
+
+
+async def test_single_call_strict_reasks_with_the_validator_message_and_sends_the_schema(
+    tmp_path, fake_llm
+):
+    days = ["Monday", "Thursday"]
+    valid = single_call_plan(eligible_ids("N01")[:4], days)
+    misplaced = {**valid, "weekly_schedule": valid["weekly_schedule"][0]["days"]}  # 7b's error
+    fake_llm["answers"] = {runner.BASELINE_PROMPT: ["not json", misplaced, valid]}
+    results, _ = await run_arms(tmp_path, ["single_call_strict"])
+
+    row = results["single_call_strict"]
+    assert row["generation_status"] == "completed" and row["plan"]["plan_id"] == "single-agent-plan"
+    assert row["inference"]["http_calls"] == 3
+    first, second, third = model_requests(fake_llm)
+    # Ollama: decoding constrained to the WorkoutPlan schema itself, not JSON mode.
+    schema = runner.WorkoutPlan.model_json_schema()
+    assert all(body["format"] == schema for body in model_requests(fake_llm))
+    # Same input as single_call; the re-asks add only the validator's message.
+    prompt = first["messages"][1]["content"]
+    assert prompt == runner.MeasuredOllama.json_prompt(
+        runner.single_call_payload(request_for(PROFILE["N01"], "N01-r1-single_call_strict", 1))
+    )
+    assert second["messages"][1]["content"].startswith(prompt + "\n\nYour previous answer was")
+    assert "Unable to locate JSON object" in second["messages"][1]["content"]
+    assert "weekly_schedule.0.day_name" in third["messages"][1]["content"]
+    assert [call.get("validation_error", "")[:15] for call in row["calls"]] == [
+        "ValueError: Una",
+        "ValidationError",
+        "",
+    ]
+
+
+async def test_single_call_strict_fails_after_two_reasks_and_repairs_nothing(tmp_path, fake_llm):
+    fake_llm["answers"] = {runner.BASELINE_PROMPT: [{"incorrect": True}] * 3}
+    results, _ = await run_arms(tmp_path, ["single_call_strict"])
+
+    row = results["single_call_strict"]
+    assert row["generation_status"] == "failed" and row["plan"] is None
+    assert row["inference"]["http_calls"] == 3
+    assert "No valid WorkoutPlan after 3 answers" in row["errors"][0]["message"]
+
+
+async def test_single_call_strict_on_anthropic_uses_structured_output(tmp_path, fake_llm):
+    days = ["Monday", "Thursday"]
+    fake_llm["answers"] = {runner.BASELINE_PROMPT: single_call_plan(eligible_ids("N01")[:4], days)}
+    results, _ = await run_arms(tmp_path, ["single_call_strict"], provider="anthropic")
+
+    assert results["single_call_strict"]["generation_status"] == "completed"
+    [body] = model_requests(fake_llm)
+    assert body["thinking"] == {"type": "adaptive"} and body["output_config"]["effort"] == "high"
+    output_format = body["output_config"]["format"]
+    assert output_format["type"] == "json_schema"
+    schema = output_format["schema"]
+    assert set(schema["properties"]) == set(runner.WorkoutPlan.model_json_schema()["properties"])
+    nodes = list(schema_nodes(schema))
+    assert all(n["additionalProperties"] is False for n in nodes if n.get("type") == "object")
+    assert not any({"minimum", "maximum", "exclusiveMinimum"} & set(n) for n in nodes)
+    assert all(n.get("minItems", 0) <= 1 for n in nodes)
+
+
+async def test_schema_output_off_keeps_json_mode_and_other_arms_never_send_a_schema(
+    tmp_path, fake_llm
+):
+    days = ["Monday", "Thursday"]
+    fake_llm["answers"] = role_answers("N01", days)
+    await run_arms(tmp_path, ["single_call", "workflow_full"])
+    await run_arms(tmp_path / "off", ["single_call_strict"], schema_output="off")
+    await run_arms(
+        tmp_path / "a", ["single_call", "single_call_strict"], provider="anthropic",
+        schema_output="off",
+    )  # fmt: skip
+
+    bodies = model_requests(fake_llm)
+    assert all(body["format"] == "json" for body in bodies if "format" in body)
+    assert not any("format" in body.get("output_config", {}) for body in bodies)

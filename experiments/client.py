@@ -13,6 +13,7 @@ import httpx
 from workout_agent.services.anthropic_client import (
     ANTHROPIC_MESSAGES_PATH,
     anthropic_headers,
+    anthropic_output_schema,
     messages_payload,
     response_text,
 )
@@ -115,13 +116,17 @@ class MeasuredOllama(OllamaClient):
         self.fatal_error: ProviderApiError | None = None
         self.sleep = asyncio.sleep
 
-    async def chat_json(self, *, model, system_prompt, user_payload, temperature=0.2):
+    @staticmethod
+    def json_prompt(user_payload):
         # Identical compact JSON transport in both arms; semantic payload is unchanged.
-        prompt = (
+        return (
             "Return ONLY valid JSON matching the requested schema. "
             "Do not include markdown fences or commentary.\n\nInput:\n"
             + json.dumps(user_payload, ensure_ascii=True, separators=(",", ":"))
         )
+
+    async def chat_json(self, *, model, system_prompt, user_payload, temperature=0.2):
+        prompt = self.json_prompt(user_payload)
         suffix = (
             "\n\nYou must respond with valid JSON only. No markdown, no explanation. Raw JSON only."
         )
@@ -139,13 +144,14 @@ class MeasuredOllama(OllamaClient):
                 last_error = exc
         raise ValueError(f"Unable to parse JSON after 3 attempts: {last_error}")
 
-    def _payload(self, model, system_prompt, user_prompt):
+    def _payload(self, model, system_prompt, user_prompt, response_schema=None):
         # Force identical sampling configuration in both arms. Existing workflow stage
         # defaults must not silently override the registered experiment settings.
         return {
             "model": model,
             "stream": False,
-            "format": "json",
+            # A JSON schema here constrains decoding to it (single_call_strict); else JSON mode.
+            "format": response_schema or "json",
             "keep_alive": "30m",
             "messages": [
                 {"role": "system", "content": system_prompt},
@@ -218,10 +224,12 @@ class MeasuredOllama(OllamaClient):
         )
         await self.sleep(retry["wait_seconds"])
 
-    async def chat(self, *, model, system_prompt, user_prompt, temperature=0.2):
+    async def chat(
+        self, *, model, system_prompt, user_prompt, temperature=0.2, response_schema=None
+    ):
         if self.fatal_error is not None:
             raise self.fatal_error
-        payload = self._payload(model, system_prompt, user_prompt)
+        payload = self._payload(model, system_prompt, user_prompt, response_schema)
         call = {
             "call_index": len(self.calls) + 1,
             "stage": self.stage,
@@ -290,13 +298,14 @@ class MeasuredAnthropic(MeasuredOllama):
         super().__init__(headers=anthropic_headers(api_key, version), **kwargs)
         self.effort = effort
 
-    def _payload(self, model, system_prompt, user_prompt):
+    def _payload(self, model, system_prompt, user_prompt, response_schema=None):
         return messages_payload(
             model=model,
             system_prompt=system_prompt,
             user_prompt=user_prompt,
             max_tokens=self.num_predict,
             effort=self.effort,
+            output_schema=anthropic_output_schema(response_schema) if response_schema else None,
         )
 
     @staticmethod

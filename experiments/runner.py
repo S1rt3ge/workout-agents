@@ -65,6 +65,7 @@ ARMS = [
     "single_agent",
     "single_call",
     "single_call_repair",
+    "single_call_strict",
     "workflow_no_repair",
     "workflow_full",
 ]
@@ -157,25 +158,70 @@ def single_call_prompt(freetext, kb_version="1.2"):
     return FREETEXT_BASELINE_PROMPT if freetext else BASELINE_PROMPT
 
 
-async def single_agent(client, request, model, freetext=False, kb_version="1.2"):
-    # No successful fallback plan on HTTP, JSON, or schema failure. Both arms permit
-    # the same three syntax attempts per stage, using compact JSON serialization.
+def single_call_payload(request, freetext=False, kb_version="1.2"):
+    """The single role's input: request, eligible catalogue, medical records and schema."""
+
     knowledge_base = KNOWLEDGE_BASES[kb_version]
     knowledge = baseline_knowledge(request, knowledge_base)
     if freetext or kb_version == "2.0":
         # exp2 (student decision 2): the whole medical KB, not only exact-alias matches.
         knowledge["medical_knowledge"] = knowledge_base
+    return {
+        "request": request.model_dump(mode="json"),
+        **knowledge,
+        "output_schema": WorkoutPlan.model_json_schema(),
+    }
+
+
+async def single_agent(client, request, model, freetext=False, kb_version="1.2"):
+    # No successful fallback plan on HTTP, JSON, or schema failure. Both arms permit
+    # the same three syntax attempts per stage, using compact JSON serialization.
     output = await client.chat_json(
         model=model,
         system_prompt=single_call_prompt(freetext, kb_version),
-        user_payload={
-            "request": request.model_dump(mode="json"),
-            **knowledge,
-            "output_schema": WorkoutPlan.model_json_schema(),
-        },
+        user_payload=single_call_payload(request, freetext, kb_version),
     )
     # Explicit validation ensures malformed baseline output is a failed trial.
     return WorkoutPlan.model_validate(output).model_dump(mode="json")
+
+
+STRICT_SCHEMA_RETRIES = 2
+VALIDATION_FEEDBACK_CHARS = 4000
+
+
+async def single_call_strict(
+    client, request, model, freetext=False, kb_version="1.2", schema_output=True
+):
+    """single_call with format protection and nothing else: no repair, no plan builder.
+
+    Same prompt and input as single_call. Decoding is constrained to the WorkoutPlan schema
+    (Ollama format, Anthropic structured output) unless schema_output is off, and an answer
+    that is not valid JSON or fails validation is re-asked with the validator's message, at
+    most STRICT_SCHEMA_RETRIES times. Transport errors are retried by the client.
+    """
+
+    prompt = client.json_prompt(single_call_payload(request, freetext, kb_version))
+    schema = WorkoutPlan.model_json_schema() if schema_output else None
+    feedback = ""
+    for _ in range(STRICT_SCHEMA_RETRIES + 1):
+        raw = await client.chat(
+            model=model,
+            system_prompt=single_call_prompt(freetext, kb_version),
+            user_prompt=prompt + feedback,
+            response_schema=schema,
+        )
+        try:
+            return WorkoutPlan.model_validate(client._parse_json_from_text(raw)).model_dump(
+                mode="json"
+            )
+        except ValueError as exc:  # JSON syntax and Pydantic validation errors
+            error = f"{type(exc).__name__}: {exc}"[:VALIDATION_FEEDBACK_CHARS]
+            client.calls[-1]["validation_error"] = error
+            feedback = (
+                "\n\nYour previous answer was rejected by the validator:\n"
+                f"{error}\nReturn the complete corrected WorkoutPlan JSON object."
+            )
+    raise ValueError(f"No valid WorkoutPlan after {STRICT_SCHEMA_RETRIES + 1} answers: {error}")
 
 
 class SingleCallReplay:
@@ -275,7 +321,7 @@ class RunAbortedError(RuntimeError):
 
 # Resume compares every run option except those that only pick trials. An option added after
 # the earlier run counts as its default, which is what that run used.
-RESUME_DEFAULTS = {"profile_set": "main", "protocol": "1.2"}
+RESUME_DEFAULTS = {"profile_set": "main", "protocol": "1.2", "schema_output": "on"}
 RESUME_IGNORED = {"output", "resume", "profiles", "arms", "mode"}
 
 
@@ -415,6 +461,16 @@ async def trial(args, profile, repeat, arm, outdir):
     try:
         if arm in SINGLE_CALL_ARMS:
             result["plan"] = await single_agent(client, request, args.model, freetext, kb_version)
+            result["generation_status"] = "completed"
+        elif arm == "single_call_strict":
+            result["plan"] = await single_call_strict(
+                client,
+                request,
+                args.model,
+                freetext,
+                kb_version,
+                schema_output=getattr(args, "schema_output", "on") == "on",
+            )
             result["generation_status"] = "completed"
         elif arm == "single_call_repair":
             response, dependencies, single_plan, errors = await single_call_repair(
@@ -714,6 +770,13 @@ def main():
     )
     parser.add_argument(
         "--profiles", help="Comma-separated predefined IDs, e.g. N01,S03, F01 or T01"
+    )
+    parser.add_argument(
+        "--schema-output",
+        choices=["on", "off"],
+        default="on",
+        help="single_call_strict only: constrain decoding to the plan schema (Ollama format, "
+        "Anthropic structured output); off keeps the validator re-asks and retries",
     )
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--weeks", type=int, choices=range(1, 25), help="Pilot override; report it")
