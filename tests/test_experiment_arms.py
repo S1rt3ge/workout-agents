@@ -1030,3 +1030,37 @@ async def test_model_off_control_fills_every_session(tmp_path, case_id, profile_
     row = results["deterministic"]
     assert row["generation_status"] != "failed", row["errors"]
     assert row["metrics"]["schedule_complete"], row["metrics"]
+
+
+async def test_unknown_keys_in_review_and_explanation_items_do_not_discard_the_answer(
+    tmp_path, fake_llm
+):
+    # C F07-r2 / E T18, T20, T55: one extra key in one issue failed the whole risk review.
+    issue = {
+        "exercise_name": "Push-Up",
+        "reason": "Keep the elbows tucked.",
+        "severity": "low",
+        "exercise_id": "push-up",
+        "issue_placeholder": "x",
+    }
+    explanation = {"decision_id": "m", "title": "Model", "rationale": "Fake.", "rest_note": "x"}
+    fake_llm["answers"] = role_answers(
+        "N01",
+        ["Monday", "Thursday"],
+        **{
+            prompts.RISK_ASSESSMENT_PROMPT: {"has_critical_issues": False, "issues": [issue]},
+            prompts.EXPLAINABILITY_PROMPT: {"explanations": [explanation]},
+        },
+    )
+    results, _ = await run_arms(tmp_path, ["workflow_full", "workflow_no_repair"])
+
+    for arm, row in results.items():
+        assert row["llm_failure_events"] == 0 and row["risk_review_failed"] is False, arm
+        plan = row["plan"]
+        assert {
+            "exercise_name": "Push-Up",
+            "reason": "Keep the elbows tucked.",
+            "severity": "low",
+        }.items() <= plan["safety_assessment"]["issues"][0].items(), arm
+        assert "exercise_id" not in plan["safety_assessment"]["issues"][0], arm
+        assert any(item["decision_id"] == "m" for item in plan["explanations"]), arm

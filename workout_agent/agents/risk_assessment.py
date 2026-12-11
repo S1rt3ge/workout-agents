@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from workout_agent.agents.common import (
     call_structured_llm,
+    drop_unknown_keys,
     log_agent_event,
     normalize_free_text,
     strict_llm,
@@ -172,6 +173,11 @@ class RiskAssessmentOutput(BaseModel):
     issues: list[SafetyIssue] = Field(default_factory=list)
     validated_exercises: list[str] = Field(default_factory=list)
     overall_safety_score: float = 0.85
+
+    @field_validator("issues", mode="before")
+    @classmethod
+    def _known_issue_keys(cls, value: object) -> object:
+        return drop_unknown_keys(value, SafetyIssue)
 
 
 def _safe_fallback_assessment(state: AgentState) -> RiskAssessmentOutput:
