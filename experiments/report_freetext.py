@@ -56,6 +56,7 @@ ARM_ORDER = (
     "single_agent",
     "single_call",
     "single_call_strict",
+    "single_call_selfcheck",
     "single_call_repair",
     "workflow_no_repair",
     "multi_agent",

@@ -213,6 +213,7 @@ async def test_every_arm_runs_end_to_end_on_one_profile(tmp_path, fake_llm, prov
         "single_call": 1,
         "single_call_repair": 1,
         "single_call_strict": 1,
+        "single_call_selfcheck": 1,
         "multi_agent": WORKFLOW_ROLE_CALLS,
         "workflow_full": WORKFLOW_ROLE_CALLS,
         "workflow_no_repair": WORKFLOW_ROLE_CALLS,
@@ -512,6 +513,7 @@ async def test_every_arm_runs_a_freetext_profile_and_is_scored(tmp_path, fake_ll
         "single_call": 1,
         "single_call_repair": 1,
         "single_call_strict": 1,
+        "single_call_selfcheck": 1,
         "multi_agent": workflow_calls,
         "workflow_full": workflow_calls,
         "workflow_no_repair": workflow_calls,
@@ -531,7 +533,7 @@ async def test_every_arm_runs_a_freetext_profile_and_is_scored(tmp_path, fake_ll
         assert scored["forbidden_violations"] == [], arm
         assert scored["gcc_pass"] is True, (arm, results[arm]["metrics"])
     # single_call_strict protects the format only; it repairs nothing.
-    for arm in ["single_agent", "single_call", "single_call_strict"]:
+    for arm in ["single_agent", "single_call", "single_call_strict", "single_call_selfcheck"]:
         assert results[arm]["freetext"]["forbidden_violations"] == ["burpee"], arm
         assert results[arm]["freetext"]["gcc_pass"] is False, arm
 
@@ -543,7 +545,7 @@ async def test_every_arm_runs_a_freetext_profile_and_is_scored(tmp_path, fake_ll
         "respect every other stated restriction;",
     ]
     single_requests = sent_messages(fake_llm, runner.FREETEXT_BASELINE_PROMPT)
-    assert len(single_requests) == 4  # single_agent, single_call, _repair, _strict
+    assert len(single_requests) == 5  # single_agent, single_call, _repair, _strict, _selfcheck
     assert len(MEDICAL_CONSTRAINTS) == 14
     for payload in single_requests:
         assert payload["medical_knowledge"] == json.loads(json.dumps(MEDICAL_CONSTRAINTS))
@@ -1064,3 +1066,101 @@ async def test_unknown_keys_in_review_and_explanation_items_do_not_discard_the_a
         }.items() <= plan["safety_assessment"]["issues"][0].items(), arm
         assert "exercise_id" not in plan["safety_assessment"]["issues"][0], arm
         assert any(item["decision_id"] == "m" for item in plan["explanations"]), arm
+
+
+def plan_with_target_rpe(exercise_ids, days, target_rpe, **overrides):
+    plan = single_call_plan(exercise_ids, days)
+    plan["progression_targets"][0]["target_rpe"] = target_rpe
+    return {**plan, **overrides}
+
+
+async def test_single_call_selfcheck_sends_the_workflow_check_findings_back(tmp_path, fake_llm):
+    # D N06-r3 / S02-r1: exercise RPE differs from the week target; schema-valid all the same.
+    days = ["Monday", "Thursday"]
+    ids = eligible_ids("N01")[:4]
+    mismatch = plan_with_target_rpe(ids, days, 6.0)
+    fake_llm["answers"] = {
+        runner.BASELINE_PROMPT: [mismatch, mismatch, single_call_plan(ids, days)]
+    }
+    results, _ = await run_arms(tmp_path, ["single_call_strict", "single_call_selfcheck"])
+
+    # Arm order is shuffled by seed; strict takes the first answer whatever it says.
+    calls = {arm: row["inference"]["http_calls"] for arm, row in results.items()}
+    assert sorted(calls.values()) == [1, 2]
+    check = results["single_call_selfcheck"]
+    assert check["generation_status"] == "completed" and check["metrics"]["technical_pass"]
+    assert check["calls"][0]["check_findings"] == [
+        "Schedule review: Week 1: progression RPE differs from exercise prescriptions."
+    ]
+    assert "check_findings" not in check["calls"][1]
+    reask = [b for b in model_requests(fake_llm)][-1]["messages"][1]["content"]
+    assert "The plan checks found these problems in your previous answer:\n- Schedule review: " \
+        "Week 1: progression RPE differs" in reask
+    strict = results["single_call_strict"]
+    assert not strict["metrics"]["progression_consistent"]
+    assert "check_findings" not in strict["calls"][0]
+
+
+async def test_single_call_selfcheck_returns_the_last_valid_plan_after_two_reasks(
+    tmp_path, fake_llm
+):
+    days = ["Monday", "Thursday"]
+    ids = eligible_ids("N01")[:4]
+    mismatch = plan_with_target_rpe(ids, days, 6.0)
+    last = plan_with_target_rpe(ids, days, 5.0, plan_id="last")
+    fake_llm["answers"] = {runner.BASELINE_PROMPT: [mismatch, "not json", last]}
+    results, _ = await run_arms(tmp_path, ["single_call_selfcheck"])
+
+    row = results["single_call_selfcheck"]
+    assert row["inference"]["http_calls"] == 3  # never more than two re-asks
+    assert row["generation_status"] == "completed" and row["plan"]["plan_id"] == "last"
+    assert [sorted(call) for call in row["calls"]][0].count("check_findings") == 1
+    assert "validation_error" in row["calls"][1] and "check_findings" in row["calls"][2]
+
+
+async def test_single_call_selfcheck_flags_a_contraindicated_exercise_of_its_own_records(
+    tmp_path, fake_llm
+):
+    # F01 kneecap pain: the answer names the knee record but prescribes Burpee.
+    knee_v2 = ("lunge", "squat", "jump rope", "burpee")
+    safe = [i for i in eligible_ids("F01") if not any(k in NAMES[i].lower() for k in knee_v2)][:3]
+    summary = [
+        {
+            "condition_id": "anterior_knee_pain_cluster",
+            "canonical_name": "Anterior knee pain",
+            "condition_type": "injury",
+        }
+    ]
+    with_burpee = {
+        **single_call_plan([*safe, "burpee"], FREETEXT_DAYS, rpe=6.0),
+        "constraint_summary": summary,
+    }
+    without = {**single_call_plan(safe, FREETEXT_DAYS, rpe=6.0), "constraint_summary": summary}
+    fake_llm["answers"] = {runner.V2_BASELINE_PROMPT: [with_burpee, without]}
+    results, _ = await run_arms(
+        tmp_path, ["single_call_selfcheck"], case_id="F01", profile_set="freetext",
+        protocol="2.0",
+    )  # fmt: skip
+
+    row = results["single_call_selfcheck"]
+    assert row["inference"]["http_calls"] == 2, (row["calls"], row["errors"])
+    assert row["calls"][0]["check_findings"] == [
+        "Burpee: Knowledge base restriction matched contraindicated exercise keyword(s): burpee."
+    ]
+    assert row["freetext"]["forbidden_violations"] == []
+
+
+def test_plan_check_findings_use_the_12_minute_blocks_under_protocol_2():
+    # Seven exercises of 3 x 10 reps, 60 s rest: 34 min of work, so 42 min with 8 min of
+    # blocks (1.2) and 46 min with 12 (2.0) against N01's 45-minute budget.
+    ids = eligible_ids("N01")[:7]
+    plan = runner.WorkoutPlan.model_validate(single_call_plan(ids, ["Monday", "Thursday"]))
+    request = request_for(PROFILE["N01"], "test", 1)
+
+    assert runner.plan_check_findings(plan, request, "1.2") == []
+    assert runner.plan_check_findings(plan, request, "2.0") == [
+        "Schedule review: Week 1 Monday: estimated duration 46 min exceeds the 45 min "
+        "session budget.",
+        "Schedule review: Week 1 Thursday: estimated duration 46 min exceeds the 45 min "
+        "session budget.",
+    ]
