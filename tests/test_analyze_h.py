@@ -78,3 +78,25 @@ def test_timing_excludes_paused_gpu0_trials(tmp_path):
     tables = json.loads((out / "tables.json").read_text())
     s = tables["orig12"]["H-MedGemma"]["single_call"]
     assert (s["latency_median_s"], s["latency_max_s"], s["timed_trials"]) == (10.0, 10.0, 1)
+
+
+def test_h2_and_h4b_inputs_get_their_own_labels_and_pair_tables(tmp_path):
+    """H2 (MedGemma 2 26B-A4B vs Gemma 4 26B-A4B), H4B (MedGemma 4B vs Gemma 3 4B), 2026-12-12."""
+    rows = [row("N01", "single_call", True)]
+    args = []
+    for flag in ("h2-med", "h2-gem", "h4b-med", "h4b-gem"):
+        args += [f"--{flag}-orig12", write(tmp_path / flag, rows)]
+    out = tmp_path / "out"
+    analyze.main([*args, "--out-dir", str(out)])
+    md = (out / "tables.md").read_text()
+    for label in ("H2-MedGemma2", "H2-Gemma4", "H4B-MedGemma", "H4B-Gemma"):
+        assert f"### Experiment {label}" in md
+    assert "Experiment H-MedGemma" not in md and "Experiment D" not in md
+    assert "Experiment H2: MedGemma 2 26B-A4B vs Gemma 4 26B-A4B" in md
+    assert "Experiment H4B: MedGemma 4B vs Gemma 3 4B" in md
+    assert "| single_call | MedGemma 2 | 1 | 0 | 0 / 0 / 0 / 0 | 0 | 10.0 |" in md
+    assert "| single_call | Gemma 3 4B | 1 | 0 | 0 / 0 / 0 / 0 | 0 | 10.0 |" in md
+    tables = json.loads((out / "tables.json").read_text())
+    assert tables["h2"]["orig12"]["single_call"]["technical pass"]["ties"] == 1
+    assert tables["h4b"]["orig12"]["single_call"]["technical pass"]["ties"] == 1
+    assert tables["h"] == {}

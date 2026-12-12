@@ -12,7 +12,10 @@ Usage (any input may be omitted or missing; it is then skipped and listed as mis
 Experiment H (MedGemma 27B vs Gemma 3 27B, same harness) has its own inputs, labelled H-MedGemma
 and H-Gemma (never D/E): --h-med-orig12 --h-gem-orig12 --h-med-freetext --h-gem-freetext
 --h-med-trainer60 --h-gem-trainer60. With both models of a set present, section 6 compares them
-side by side and paired on the same profile, repeat and arm (same seeds).
+side by side and paired on the same profile, repeat and arm (same seeds). The pairs H2 (MedGemma 2
+26B-A4B vs Gemma 4 26B-A4B; --h2-med-* --h2-gem-*, labels H2-MedGemma2 / H2-Gemma4) and H4B
+(MedGemma 4B vs Gemma 3 4B; --h4b-med-* --h4b-gem-*, labels H4B-MedGemma / H4B-Gemma) work the same
+way, sections 7 and 8.
 
 An input is a results.jsonl file or a run directory holding one. Trials the experiments'
 contaminated.py marks (provider HTTP 4xx/5xx or aborted_api_error) are excluded and counted.
@@ -49,7 +52,20 @@ SECTIONS = {  # experiment -> kind
     "h_med_trainer60": ("H-MedGemma", "trainer60"),
     "h_gem_trainer60": ("H-Gemma", "trainer60"),
 }
-H_PAIR = ("H-MedGemma", "H-Gemma")
+# pair key -> (medical label, general label, section heading, medical name, general name)
+PAIRS = {
+    "h": ("H-MedGemma", "H-Gemma", "6. Experiment H: MedGemma 27B vs Gemma 3 27B",
+          "MedGemma", "Gemma"),
+    "h2": ("H2-MedGemma2", "H2-Gemma4", "7. Experiment H2: MedGemma 2 26B-A4B vs Gemma 4 26B-A4B",
+           "MedGemma 2", "Gemma 4"),
+    "h4b": ("H4B-MedGemma", "H4B-Gemma", "8. Experiment H4B: MedGemma 4B vs Gemma 3 4B",
+            "MedGemma 4B", "Gemma 3 4B"),
+}
+for _key, (_med, _gem, *_) in list(PAIRS.items())[1:]:
+    for _kind in ("orig12", "freetext", "trainer60"):
+        SECTIONS[f"{_key}_med_{_kind}"] = (_med, _kind)
+        SECTIONS[f"{_key}_gem_{_kind}"] = (_gem, _kind)
+H_LABELS = tuple(label for pair in PAIRS.values() for label in pair[:2])
 
 
 def import_helpers(code_dir: Path):
@@ -422,7 +438,7 @@ def paired_section(loaded):
     js = []
     for name, (exp, kind) in SECTIONS.items():
         data = loaded.get(name)
-        if exp not in ("C", "D", *H_PAIR) or data is None:
+        if exp not in ("C", "D", *H_LABELS) or data is None:
             continue
         for label, metric in METRICS[kind]:
             for base in ("single_call", "deterministic"):
@@ -494,14 +510,15 @@ def score(rows, metric) -> str:
     return f"{sum(int(v) for v in values)}/{len(values)}"
 
 
-def h_section(loaded, rf, arm_order):
-    """MedGemma vs Gemma per set and arm: scores side by side, then the paired count on the same
-    profile, repeat and arm (both models got the same seed)."""
+def h_section(loaded, rf, arm_order, key="h"):
+    """Medical vs general twin of one pair (PAIRS) per set and arm: scores side by side, then the
+    paired count on the same profile, repeat and arm (both models got the same seed)."""
+    _, _, heading, med_name, gem_name = PAIRS[key]
     md = [
-        "## 6. Experiment H: MedGemma 27B vs Gemma 3 27B (same harness, seeds and server)",
+        f"## {heading} (same harness, seeds and server)",
         "",
         "Scores are sum/trials over the analysed trials (for agreement and gold metrics: over the "
-        "trials where the metric applies). Paired = same profile, repeat and arm; MedGemma wins "
+        f"trials where the metric applies). Paired = same profile, repeat and arm; {med_name} wins "
         "when its trial scores higher. LLM failures count logged llm_failure events by kind "
         "(json = answer not JSON, schema = JSON of the wrong shape, no answer = timeout or "
         "transport error).",
@@ -509,14 +526,14 @@ def h_section(loaded, rf, arm_order):
     ]
     js = {}
     for kind, metrics in h_metrics(rf).items():
-        names = [n for n, (exp, k) in SECTIONS.items() if k == kind and exp in H_PAIR]
-        med, gem = (loaded.get(n) for n in names)
+        med, gem = (loaded.get(f"{key}_{side}_{kind}") for side in ("med", "gem"))
         if med is None or gem is None:
             continue
         md += [
             f"### {kind}",
             "",
-            "| arm | metric | MedGemma | Gemma | paired MedGemma wins / ties / losses / unpaired |",
+            f"| arm | metric | {med_name} | {gem_name} | paired {med_name} wins / ties / losses "
+            "/ unpaired |",
             "|---|---|---|---|---|",
         ]
         js[kind] = {}
@@ -544,7 +561,7 @@ def h_section(loaded, rf, arm_order):
             "|---|---|---|---|---|---|---|",
         ]
         for arm in arms_in(med["rows"] + gem["rows"], arm_order):
-            for model, groups in (("MedGemma", gm), ("Gemma", gg)):
+            for model, groups in ((med_name, gm), (gem_name, gg)):
                 rows = groups[arm]
                 if not rows:
                     continue
@@ -614,14 +631,14 @@ def main(argv=None):
     s2, j2 = freetext_section(pick("freetext"), rf, order)
     s3, j3 = trainer60_section(pick("trainer60"), rt, answered, order)
     s5, j5 = paired_section(loaded)
-    s6, j6 = h_section(loaded, rf, order)
+    pairs = {key: h_section(loaded, rf, order, key) for key in PAIRS}
     s4, j4 = provenance(loaded, status)
     for section, data in ((s1, j1), (s2, j2), (s3, j3), (s5, j5)):
         if not data:
             section[2:] = ["_No input for this table (see provenance)._", ""]
-    md += s1 + s2 + s3 + s5 + (s6 if j6 else []) + s4
-    out = {"orig12": j1, "freetext": j2, "trainer60": j3, "paired": j5, "h": j6,
-           "provenance": j4}
+    md += s1 + s2 + s3 + s5 + [line for s6, j6 in pairs.values() if j6 for line in s6] + s4
+    out = {"orig12": j1, "freetext": j2, "trainer60": j3, "paired": j5,
+           **{key: j6 for key, (_, j6) in pairs.items()}, "provenance": j4}
     args.out_dir.mkdir(parents=True, exist_ok=True)
     (args.out_dir / "tables.md").write_text("\n".join(md), encoding="utf-8")
     (args.out_dir / "tables.json").write_text(
