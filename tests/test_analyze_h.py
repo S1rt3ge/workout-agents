@@ -60,3 +60,21 @@ def test_failure_kinds():
     assert analyze.failure_kind("Expecting value: line 1 column 1 (char 0)") == "json"
     assert analyze.failure_kind("1 validation error for PlanOutput\nfield required") == "schema"
     assert analyze.failure_kind("ReadTimeout") == "no answer"
+
+
+def test_timing_excludes_paused_gpu0_trials(tmp_path):
+    """GPU0 trials (build2, 2026-12-12) may include governor pauses: not a timing."""
+    gpu1 = row("N01", "single_call", True)
+    gpu1["host_card"] = {"index": 1, "timing_may_include_pauses": False}
+    gpu0 = row("N02", "single_call", True)
+    gpu0["latency_seconds"] = 500.0
+    gpu0["host_card"] = {"index": 0, "timing_may_include_pauses": True}
+    med = write(tmp_path / "med", [gpu1, gpu0])
+    gem = write(tmp_path / "gem", [row("N01", "single_call", True)])
+    out = tmp_path / "out"
+    analyze.main(["--h-med-orig12", med, "--h-gem-orig12", gem, "--out-dir", str(out)])
+    md = (out / "tables.md").read_text()
+    assert "| single_call | MedGemma | 2 | 0 | 0 / 0 / 0 / 0 | 0 | 10.0 |" in md
+    tables = json.loads((out / "tables.json").read_text())
+    s = tables["orig12"]["H-MedGemma"]["single_call"]
+    assert (s["latency_median_s"], s["latency_max_s"], s["timed_trials"]) == (10.0, 10.0, 1)

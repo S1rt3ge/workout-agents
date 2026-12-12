@@ -158,10 +158,24 @@ def by_arm(rows):
     return groups
 
 
+def fmt_s(x) -> str:
+    return "n/a" if x is None else f"{x:.1f}"
+
+
 def fmt_num(x) -> str:
     if x is None:
         return "n/a"
     return f"{x:,.1f}" if isinstance(x, float) and not x.is_integer() else f"{int(x):,}"
+
+
+def timed(rows):
+    """Rows whose wall time is a timing; build2 GPU0 trials (host_card) may include pauses."""
+    return [r for r in rows if not (r.get("host_card") or {}).get("timing_may_include_pauses")]
+
+
+def median_s(rows):
+    rows = timed(rows)
+    return statistics.median(r["latency_seconds"] for r in rows) if rows else None
 
 
 def token_sum(rows, key):
@@ -183,8 +197,9 @@ def orig12_stats(rows, checks):
             for s, n in Counter(r["generation_status"] for r in rows).items()
             if s not in STATUSES
         },
-        "latency_median_s": statistics.median(r["latency_seconds"] for r in rows),
-        "latency_max_s": max(r["latency_seconds"] for r in rows),
+        "latency_median_s": median_s(rows),
+        "latency_max_s": max((r["latency_seconds"] for r in timed(rows)), default=None),
+        "timed_trials": len(timed(rows)),
         "model_calls_median": statistics.median(r["inference"]["http_calls"] for r in rows),
         "prompt_tokens": token_sum(rows, "prompt_tokens"),
         "output_tokens": token_sum(rows, "output_tokens"),
@@ -234,7 +249,7 @@ def orig12_section(datasets, checks, arm_order):
             md.append(
                 f"| {arm} | {s['technical_pass']}/{s['n']} | {failed or '—'} "
                 f"| {' / '.join(str(st[k]) for k in STATUSES)} "
-                f"| {s['latency_median_s']:.1f} | {s['latency_max_s']:.1f} "
+                f"| {fmt_s(s['latency_median_s'])} | {fmt_s(s['latency_max_s'])} "
                 f"| {fmt_num(s['model_calls_median'])} | {fmt_num(s['prompt_tokens'])}{star} "
                 f"| {fmt_num(s['output_tokens'])}{star} | {fmt_num(s['thinking_tokens'])} |"
             )
@@ -540,7 +555,7 @@ def h_section(loaded, rf, arm_order):
                     f"| {sum(r['generation_status'] == 'failed' for r in rows)} "
                     f"| {' / '.join(str(v) for v in f.values())} "
                     f"| {sum(bool(r.get('llm_failure_events')) for r in rows)} "
-                    f"| {statistics.median(r['latency_seconds'] for r in rows):.1f} |"
+                    f"| {fmt_s(median_s(rows))} |"
                 )
         md.append("")
     return md, js
