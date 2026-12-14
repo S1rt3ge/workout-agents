@@ -66,6 +66,8 @@ for _key, (_med, _gem, *_) in list(PAIRS.items())[1:]:
         SECTIONS[f"{_key}_med_{_kind}"] = (_med, _kind)
         SECTIONS[f"{_key}_gem_{_kind}"] = (_gem, _kind)
 H_LABELS = tuple(label for pair in PAIRS.values() for label in pair[:2])
+# The merged trainer60 input holds two campaign sets; these arms ran as set trainer60b (campaign.py SETS).
+TRAINER60B_ARMS = {"single_call_repair", "workflow_no_repair"}
 
 
 def import_helpers(code_dir: Path):
@@ -149,6 +151,11 @@ def load(path_arg: str | None, is_contaminated):
     for row in raw:  # a repeated trial_id keeps the last record
         by_trial[row["trial_id"]] = row
     clean = [r for r in by_trial.values() if not is_contaminated(r)]
+    repeat_abort = defaultdict(lambda: [0, 0])  # arm -> [trials, calls], all trials (campaign repeat_abort.py)
+    for r in by_trial.values():
+        if n := (r.get("inference") or {}).get("repeat_abort_calls"):
+            repeat_abort[r["arm"]][0] += 1
+            repeat_abort[r["arm"]][1] += n
     excluded = sorted(r["trial_id"] for r in by_trial.values() if is_contaminated(r))
     return {
         "path": str(path),
@@ -158,6 +165,7 @@ def load(path_arg: str | None, is_contaminated):
         "duplicates_superseded": len(raw) - len(by_trial),
         "excluded": excluded,
         "rows": clean,
+        "repeat_abort": dict(repeat_abort),
         "manifests": manifest_info(path),
     }, "ok"
 
@@ -185,8 +193,91 @@ def fmt_num(x) -> str:
 
 
 def timed(rows):
-    """Rows whose wall time is a timing; build2 GPU0 trials (host_card) may include pauses."""
-    return [r for r in rows if not (r.get("host_card") or {}).get("timing_may_include_pauses")]
+    """Rows whose wall time is a timing; build2 GPU0 trials (host_card) may include pauses, and a
+    pair's rows outside a same-card unit pair (same_card) are not timed."""
+    return [r for r in rows if not (r.get("host_card") or {}).get("timing_may_include_pauses")
+            and r.get("_same_card_pair") is not False]
+
+
+def same_card(loaded) -> dict:
+    """PLAN_H «Single card»: a pair's timing uses only unit pairs (same set and profile for both
+    twins) whose two units each ran on one card, the same one (host_card.uuid). Marks every pair row
+    _same_card_pair; pass/fail measures ignore the mark. Returns counts per pair-phase."""
+    out = {}
+    for key in PAIRS:
+        for kind in ("orig12", "freetext", "trainer60"):
+            twins = [loaded.get(f"{key}_{side}_{kind}") for side in ("med", "gem")]
+            if not any(twins):
+                continue
+
+            def unit(r, kind=kind):
+                set_name = "trainer60b" if kind == "trainer60" and r["arm"] in TRAINER60B_ARMS else kind
+                return set_name, r["case_id"]
+
+            cards = [defaultdict(set) for _ in twins]
+            for data, c in zip(twins, cards):
+                for r in data["rows"] if data else []:
+                    c[unit(r)].add((r.get("host_card") or {}).get("uuid"))
+            for data in twins:
+                for r in data["rows"] if data else []:
+                    a, b = (c.get(unit(r), set()) for c in cards)
+                    r["_same_card_pair"] = len(a) == 1 and a == b
+            for u in sorted(set(cards[0]) | set(cards[1])):
+                a, b = cards[0].get(u), cards[1].get(u)
+                s = out.setdefault(f"{u[0]}:{key}", {"unit_pairs": 0, "same_card": 0,
+                                                     "dropped_cross_card": 0, "units_without_twin": 0})
+                if not (a and b):
+                    s["units_without_twin"] += 1
+                    continue
+                s["unit_pairs"] += 1
+                same = len(a) == 1 and a == b
+                s["same_card" if same else "dropped_cross_card"] += 1
+    return out
+
+
+def same_card_section(stats):
+    md = [
+        "## 9. Timing: same-card unit pairs (PLAN_H «Single card»)",
+        "",
+        "Timing (median s, max s, timed trials) of a pair uses only unit pairs whose two twin units "
+        "ran on one card, the same one (host_card.uuid); a unit whose twin has no rows yet is not "
+        "timed either. Pass/fail measures use all rows.",
+        "",
+        "| pair-phase | unit pairs | same card | dropped from timing (cross-card) "
+        "| units without twin rows (not timed) |",
+        "|---|---|---|---|---|",
+    ]
+    md += [
+        f"| {p} | {s['unit_pairs']} | {s['same_card']} | {s['dropped_cross_card']} "
+        f"| {s['units_without_twin']} |"
+        for p, s in stats.items()
+    ]
+    return md + [""]
+
+
+def repeat_abort_section(loaded):
+    md = [
+        "## 10. Repeat aborts (Ollama «token repeat limit reached», campaign repeat_abort.py)",
+        "",
+        "Trials with inference.repeat_abort_calls > 0 and the number of such calls, per model, set "
+        "and arm, over all trials of the input (also the excluded ones). Rows aborted before the "
+        "hook (2026-12-13 17:59 UTC) were requeued and are not in these files.",
+        "",
+        "| model | set | arm | trials with a repeat abort / trials | repeat-abort calls |",
+        "|---|---|---|---|---|",
+    ]
+    js = []
+    for name, (exp, kind) in SECTIONS.items():
+        data = loaded.get(name)
+        if data is None:
+            continue
+        n = Counter(r["arm"] for r in data["rows"])
+        for arm, (trials, calls) in sorted(data["repeat_abort"].items()):
+            js.append({"experiment": exp, "set": kind, "arm": arm, "trials": trials, "calls": calls})
+            md.append(f"| {exp} | {kind} | {arm} | {trials}/{n[arm]} | {calls} |")
+    if not js:
+        md.append("| — | — | — | 0 | 0 |")
+    return md + [""], js
 
 
 def median_s(rows):
@@ -521,7 +612,7 @@ def h_section(loaded, rf, arm_order, key="h"):
         f"trials where the metric applies). Paired = same profile, repeat and arm; {med_name} wins "
         "when its trial scores higher. LLM failures count logged llm_failure events by kind "
         "(json = answer not JSON, schema = JSON of the wrong shape, no answer = timeout or "
-        "transport error).",
+        "transport error). Median s: same-card unit pairs only (section 9).",
         "",
     ]
     js = {}
@@ -622,6 +713,11 @@ def main(argv=None):
         if data is not None:
             loaded[name] = data
 
+    timing_pairs = same_card(loaded)
+    for phase, s in timing_pairs.items():
+        print(f"timing {phase}: {s['dropped_cross_card']} of {s['unit_pairs']} unit pairs dropped "
+              f"(cross-card), {s['units_without_twin']} units without twin rows")
+
     def pick(kind):
         return [(exp, loaded[n]) for n, (exp, k) in SECTIONS.items() if k == kind and n in loaded]
 
@@ -633,12 +729,15 @@ def main(argv=None):
     s5, j5 = paired_section(loaded)
     pairs = {key: h_section(loaded, rf, order, key) for key in PAIRS}
     s4, j4 = provenance(loaded, status)
+    s10, j10 = repeat_abort_section(loaded)
+    s4 = (same_card_section(timing_pairs) if timing_pairs else []) + s10 + s4
     for section, data in ((s1, j1), (s2, j2), (s3, j3), (s5, j5)):
         if not data:
             section[2:] = ["_No input for this table (see provenance)._", ""]
     md += s1 + s2 + s3 + s5 + [line for s6, j6 in pairs.values() if j6 for line in s6] + s4
     out = {"orig12": j1, "freetext": j2, "trainer60": j3, "paired": j5,
-           **{key: j6 for key, (_, j6) in pairs.items()}, "provenance": j4}
+           **{key: j6 for key, (_, j6) in pairs.items()}, "same_card_timing": timing_pairs,
+           "repeat_abort": j10, "provenance": j4}
     args.out_dir.mkdir(parents=True, exist_ok=True)
     (args.out_dir / "tables.md").write_text("\n".join(md), encoding="utf-8")
     (args.out_dir / "tables.json").write_text(
