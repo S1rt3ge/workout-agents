@@ -529,12 +529,10 @@ def paired_section(loaded):
     js = []
     for name, (exp, kind) in SECTIONS.items():
         data = loaded.get(name)
-        if exp not in ("C", "D", *H_LABELS) or data is None:
+        if exp not in ("C", "D", *H_LABELS) or data is None or kind not in METRICS:
             continue
         for label, metric in METRICS[kind]:
             for base in ("single_call", "deterministic"):
-                if kind not in METRICS:
-                    continue
                 p = paired(data["rows"], metric, "workflow_full", base)
                 js.append({"experiment": exp, "set": kind, "metric": label, "baseline": base, **p})
                 md.append(
