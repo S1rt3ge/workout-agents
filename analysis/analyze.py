@@ -18,7 +18,8 @@ side by side and paired on the same profile, repeat and arm (same seeds). The pa
 way, sections 7 and 8.
 
 An input is a results.jsonl file or a run directory holding one. Trials the experiments'
-contaminated.py marks (provider HTTP 4xx/5xx or aborted_api_error) are excluded and counted.
+contaminated.py marks (provider HTTP 4xx/5xx or aborted_api_error) and trials with a transport
+error to the model server (ConnectError etc., TRANSPORT) are excluded and counted.
 Scoring is not redone: the tables read the scores the runner stored (metrics, freetext,
 trainer60) and reuse the definitions of report_freetext.py and report_trainer60.py.
 """
@@ -29,6 +30,7 @@ import argparse
 import ast
 import hashlib
 import json
+import re
 import statistics
 import sys
 import types
@@ -66,6 +68,11 @@ for _key, (_med, _gem, *_) in list(PAIRS.items())[1:]:
         SECTIONS[f"{_key}_med_{_kind}"] = (_med, _kind)
         SECTIONS[f"{_key}_gem_{_kind}"] = (_gem, _kind)
 H_LABELS = tuple(label for pair in PAIRS.values() for label in pair[:2])
+# Transport failures to the model server (httpx exception names, no HTTP answer): the call never reached the model,
+# so the trial measured the server, not the arm. Excluded and counted like provider HTTP errors. A 1200 s ReadTimeout
+# stays the model's outcome (the protocol's timeout); a call that recovered on retry is not touched.
+TRANSPORT = re.compile(r"^((Connect|Read|Write|Pool|Network|Close|Proxy)Error|(Connect|Write|Pool)Timeout"
+                       r"|(Remote|Local)ProtocolError)\b")
 # The merged trainer60 input holds two campaign sets; these arms ran as set trainer60b (campaign.py SETS).
 TRAINER60B_ARMS = {"single_call_repair", "workflow_no_repair"}
 
@@ -138,6 +145,11 @@ def manifest_info(results: Path) -> list[dict]:
     return list(out.values())
 
 
+def transport_error(row) -> bool:
+    return any(TRANSPORT.match(str(call.get("error") or "")) and not call.get("http_status")
+               for call in row.get("calls", []))
+
+
 def load(path_arg: str | None, is_contaminated):
     if not path_arg:
         return None, "not provided"
@@ -150,13 +162,14 @@ def load(path_arg: str | None, is_contaminated):
     by_trial = {}
     for row in raw:  # a repeated trial_id keeps the last record
         by_trial[row["trial_id"]] = row
-    clean = [r for r in by_trial.values() if not is_contaminated(r)]
+    transport = sorted(r["trial_id"] for r in by_trial.values() if transport_error(r))
+    excluded = sorted(t for t, r in by_trial.items() if t in transport or is_contaminated(r))
+    clean = [r for r in by_trial.values() if r["trial_id"] not in excluded]
     repeat_abort = defaultdict(lambda: [0, 0])  # arm -> [trials, calls], all trials (campaign repeat_abort.py)
     for r in by_trial.values():
         if n := (r.get("inference") or {}).get("repeat_abort_calls"):
             repeat_abort[r["arm"]][0] += 1
             repeat_abort[r["arm"]][1] += n
-    excluded = sorted(r["trial_id"] for r in by_trial.values() if is_contaminated(r))
     return {
         "path": str(path),
         "sha256": sha256(path),
@@ -164,6 +177,7 @@ def load(path_arg: str | None, is_contaminated):
         "trials": len(by_trial),
         "duplicates_superseded": len(raw) - len(by_trial),
         "excluded": excluded,
+        "excluded_transport": transport,
         "rows": clean,
         "repeat_abort": dict(repeat_abort),
         "manifests": manifest_info(path),
@@ -326,7 +340,8 @@ def excluded_line(data) -> str:
     dup = data["duplicates_superseded"]
     return (
         f"Excluded: {n}/{data['trials']} trials contaminated (provider HTTP 4xx/5xx after retries "
-        f"or aborted_api_error; contaminated.is_contaminated)"
+        f"or aborted_api_error; contaminated.is_contaminated), {len(data['excluded_transport'])} of them "
+        f"by a transport error to the model server (ConnectError etc.)"
         + (f"; {dup} duplicate trial_id lines superseded by the later record" if dup else "")
         + "."
     )
@@ -678,7 +693,8 @@ def provenance(loaded, status):
             continue
         md.append(
             f"- {exp} {kind}: `{data['path']}` sha256 `{data['sha256']}`; {data['lines']} lines, "
-            f"{data['trials']} trials, {len(data['excluded'])} excluded as contaminated, "
+            f"{data['trials']} trials, {len(data['excluded'])} excluded as contaminated "
+            f"({len(data['excluded_transport'])} by a transport error), "
             f"{len(data['rows'])} analysed."
         )
         if not data["manifests"]:
