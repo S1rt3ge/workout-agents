@@ -951,8 +951,8 @@ async def test_single_call_strict_reasks_with_the_validator_message_and_sends_th
     assert row["generation_status"] == "completed" and row["plan"]["plan_id"] == "single-agent-plan"
     assert row["inference"]["http_calls"] == 3
     first, second, third = model_requests(fake_llm)
-    # Ollama: decoding constrained to the WorkoutPlan schema itself, not JSON mode.
-    schema = runner.WorkoutPlan.model_json_schema()
+    # Ollama: decoding constrained to the WorkoutPlan schema (non-empty schedule), not JSON mode.
+    schema = runner.strict_plan_schema()
     assert all(body["format"] == schema for body in model_requests(fake_llm))
     # Same input as single_call; the re-asks add only the validator's message.
     prompt = first["messages"][1]["content"]
@@ -1101,9 +1101,7 @@ async def test_single_call_selfcheck_sends_the_workflow_check_findings_back(tmp_
     assert "check_findings" not in strict["calls"][0]
 
 
-async def test_single_call_selfcheck_returns_the_last_valid_plan_after_two_reasks(
-    tmp_path, fake_llm
-):
+async def test_single_call_selfcheck_keeps_the_earlier_plan_after_two_reasks(tmp_path, fake_llm):
     days = ["Monday", "Thursday"]
     ids = eligible_ids("N01")[:4]
     mismatch = plan_with_target_rpe(ids, days, 6.0)
@@ -1113,9 +1111,103 @@ async def test_single_call_selfcheck_returns_the_last_valid_plan_after_two_reask
 
     row = results["single_call_selfcheck"]
     assert row["inference"]["http_calls"] == 3  # never more than two re-asks
-    assert row["generation_status"] == "completed" and row["plan"]["plan_id"] == "last"
+    # The last plan has as many findings as the first one, so the first one is kept.
+    assert row["generation_status"] == "completed"
+    assert row["plan"]["plan_id"] == "single-agent-plan"
     assert [sorted(call) for call in row["calls"]][0].count("check_findings") == 1
     assert "validation_error" in row["calls"][1] and "check_findings" in row["calls"][2]
+
+
+def with_extra_week(plan):
+    """A plan with an unrequested week 2: more check findings than the plan itself."""
+
+    week = {**plan["weekly_schedule"][0], "week_number": 2}
+    return {**plan, "weekly_schedule": [*plan["weekly_schedule"], week]}
+
+
+def findings_of(answer):
+    plan = runner.WorkoutPlan.model_validate(answer)
+    return runner.plan_check_findings(plan, request_for(PROFILE["N01"], "test", 1))
+
+
+async def test_strict_schema_requires_a_non_empty_schedule(tmp_path, fake_llm):
+    # H_FAILURES Q1: the H2 models returned schema-valid plans without weekly_schedule.
+    fake_llm["answers"] = {
+        runner.BASELINE_PROMPT: single_call_plan(eligible_ids("N01")[:4], ["Monday", "Thursday"])
+    }
+    await run_arms(tmp_path, ["single_call_strict", "single_call_selfcheck"])
+
+    model_schema = runner.WorkoutPlan.model_json_schema()
+    for body in model_requests(fake_llm):
+        sent = body["format"]
+        nodes = [(sent, "weekly_schedule"), *((sent["$defs"][n], k) for n, k in
+                 [("WeekPlan", "days"), ("DayPlan", "exercises")])]  # fmt: skip
+        for node, key in nodes:
+            assert key in node["required"] and node["properties"][key]["minItems"] == 1, key
+            node["required"].remove(key)
+            del node["properties"][key]["minItems"]
+            if not node["required"]:
+                del node["required"]
+        assert sent == model_schema  # nothing else in the schema changed
+    # The validator is unchanged: an empty plan still validates; only the decoding is stricter.
+    empty = {"plan_id": "p", "request_id": "r", "weeks": 1}
+    assert runner.WorkoutPlan.model_validate(empty).weekly_schedule == []
+
+
+async def test_single_call_selfcheck_reask_shows_the_previous_answer(tmp_path, fake_llm):
+    days = ["Monday", "Thursday"]
+    ids = eligible_ids("N01")[:4]
+    mismatch = plan_with_target_rpe(ids, days, 6.0)
+    fake_llm["answers"] = {runner.BASELINE_PROMPT: [mismatch, single_call_plan(ids, days)]}
+    results, _ = await run_arms(tmp_path, ["single_call_selfcheck"])
+
+    assert results["single_call_selfcheck"]["inference"]["http_calls"] == 2
+    first, reask = (body["messages"][1]["content"] for body in model_requests(fake_llm))
+    answer = json.dumps(mismatch, ensure_ascii=True, separators=(",", ":"))
+    assert answer not in first
+    assert reask.startswith(first + "\n\n") and answer in reask
+
+
+async def test_single_call_selfcheck_keeps_the_previous_plan_unless_the_new_one_has_fewer_findings(
+    tmp_path, fake_llm
+):
+    days = ["Monday", "Thursday"]
+    ids = eligible_ids("N01")[:4]
+    first = plan_with_target_rpe(ids, days, 6.0, plan_id="first")
+    equal = plan_with_target_rpe(ids, days, 6.0, plan_id="equal")
+    more = with_extra_week(plan_with_target_rpe(ids, days, 6.0, plan_id="more"))
+    assert len(findings_of(first)) == len(findings_of(equal)) == 1
+    assert len(findings_of(more)) > 1
+    fake_llm["answers"] = {runner.BASELINE_PROMPT: [first, equal, more]}
+    results, _ = await run_arms(tmp_path, ["single_call_selfcheck"])
+
+    row = results["single_call_selfcheck"]
+    assert row["inference"]["http_calls"] == 3
+    assert row["plan"]["plan_id"] == "first"
+    # Every re-ask shows the kept plan, not the rejected newer one.
+    shown = json.dumps(first, ensure_ascii=True, separators=(",", ":"))
+    rejected = json.dumps(equal, ensure_ascii=True, separators=(",", ":"))
+    _, second_ask, third_ask = (b["messages"][1]["content"] for b in model_requests(fake_llm))
+    assert shown in second_ask and shown in third_ask and rejected not in third_ask
+
+
+async def test_single_call_selfcheck_takes_the_new_plan_when_it_has_fewer_findings(
+    tmp_path, fake_llm
+):
+    days = ["Monday", "Thursday"]
+    ids = eligible_ids("N01")[:4]
+    more = with_extra_week(plan_with_target_rpe(ids, days, 6.0, plan_id="more"))
+    fewer = plan_with_target_rpe(ids, days, 6.0, plan_id="fewer")
+    worse = with_extra_week(plan_with_target_rpe(ids, days, 5.0, plan_id="worse"))
+    assert len(findings_of(more)) > len(findings_of(fewer)) < len(findings_of(worse))
+    fake_llm["answers"] = {runner.BASELINE_PROMPT: [more, fewer, worse]}
+    results, _ = await run_arms(tmp_path, ["single_call_selfcheck"])
+
+    row = results["single_call_selfcheck"]
+    assert row["inference"]["http_calls"] == 3
+    assert row["plan"]["plan_id"] == "fewer"
+    third_ask = model_requests(fake_llm)[-1]["messages"][1]["content"]
+    assert json.dumps(fewer, ensure_ascii=True, separators=(",", ":")) in third_ask
 
 
 async def test_single_call_selfcheck_flags_a_contraindicated_exercise_of_its_own_records(

@@ -196,6 +196,23 @@ STRICT_SCHEMA_RETRIES = 2
 VALIDATION_FEEDBACK_CHARS = 4000
 
 
+def strict_plan_schema():
+    """The WorkoutPlan schema sent by single_call_strict/_selfcheck, with a non-empty schedule.
+
+    weekly_schedule, every week's days and every day's exercises are required with at least one
+    item, so constrained decoding cannot skip the schedule (the H2 models returned schema-valid
+    plans without weekly_schedule). WorkoutPlan itself, the validator, is unchanged.
+    """
+
+    schema = WorkoutPlan.model_json_schema()
+    defs = schema["$defs"]
+    for node, key in [(schema, "weekly_schedule"), (defs["WeekPlan"], "days"),
+                      (defs["DayPlan"], "exercises")]:  # fmt: skip
+        node["properties"][key]["minItems"] = 1
+        node["required"] = [*node.get("required", []), key]
+    return schema
+
+
 def plan_check_findings(plan, request, kb_version="1.2"):
     """What the workflow's own code checks find in a single-call plan (single_call_selfcheck).
 
@@ -269,14 +286,15 @@ async def single_call_strict(
 
     self_check (arm single_call_selfcheck) also re-asks a schema-valid plan with the findings
     of plan_check_findings, within the same STRICT_SCHEMA_RETRIES re-asks (the workflow's
-    max_risk_retries is 2 too). After the last answer the last schema-valid plan is returned,
-    findings or not; nothing in it is changed by code.
+    max_risk_retries is 2 too). The re-ask shows the kept plan as the model answered it. A new
+    plan replaces the kept one only if it has fewer findings, and after the last answer the kept
+    plan is returned, findings or not; nothing in it is changed by code.
     """
 
     prompt = client.json_prompt(single_call_payload(request, freetext, kb_version))
-    schema = WorkoutPlan.model_json_schema() if schema_output else None
+    schema = strict_plan_schema() if schema_output else None
     feedback = ""
-    plan = None
+    plan = kept_findings = kept_answer = None  # the kept plan, its findings, the model's answer
     for _ in range(STRICT_SCHEMA_RETRIES + 1):
         raw = await client.chat(
             model=model,
@@ -285,7 +303,8 @@ async def single_call_strict(
             response_schema=schema,
         )
         try:
-            candidate = WorkoutPlan.model_validate(client._parse_json_from_text(raw))
+            answer = client._parse_json_from_text(raw)
+            candidate = WorkoutPlan.model_validate(answer)
         except ValueError as exc:  # JSON syntax and Pydantic validation errors
             error = f"{type(exc).__name__}: {exc}"[:VALIDATION_FEEDBACK_CHARS]
             client.calls[-1]["validation_error"] = error
@@ -294,14 +313,19 @@ async def single_call_strict(
                 f"{error}\nReturn the complete corrected WorkoutPlan JSON object."
             )
             continue
-        plan = candidate
-        findings = plan_check_findings(plan, request, kb_version) if self_check else []
+        findings = plan_check_findings(candidate, request, kb_version) if self_check else []
         if not findings:
-            return plan.model_dump(mode="json")
+            return candidate.model_dump(mode="json")
         client.calls[-1]["check_findings"] = findings
+        if plan is None or len(findings) < len(kept_findings):
+            plan, kept_findings, kept_answer = candidate, findings, answer
+        else:
+            client.calls[-1]["kept_previous_plan"] = True
         feedback = (
-            "\n\nThe plan checks found these problems in your previous answer:\n"
-            + "\n".join(f"- {finding}" for finding in findings)
+            "\n\nYour previous answer:\n"
+            + json.dumps(kept_answer, ensure_ascii=True, separators=(",", ":"))
+            + "\n\nThe plan checks found these problems in your previous answer:\n"
+            + "\n".join(f"- {finding}" for finding in kept_findings)
             + "\nReturn the complete corrected WorkoutPlan JSON object."
         )
     if plan is not None:
