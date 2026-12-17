@@ -152,6 +152,12 @@ async def stream_session_events(
                 if session_event.agent == "plan_export" and session_event.event == "completed":
                     yield "event: done\ndata: {}\n\n"
                     return
+                if (
+                    session_event.agent in {"plan_export", "graph"}
+                    and session_event.event == "failed"
+                ):
+                    yield f"event: failed\ndata: {json.dumps(payload)}\n\n"
+                    return
 
             idle_ticks = 0 if emitted else idle_ticks + 1
             await asyncio.sleep(0.25)

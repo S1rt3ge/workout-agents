@@ -1,469 +1,219 @@
-# Workout Agent
+# Workout Agents
 
-Production-focused multi-agent workout planning platform that generates personalized training programs from user goals, body metrics, equipment availability, and safety constraints.
+Code of Oleksii Burianov's bachelor thesis project (RTU): the prototype, its tests and the
+evaluation tooling.
 
-The system combines a LangGraph-based orchestration pipeline, local LLM inference via Ollama, a FastAPI backend, MongoDB persistence, and a Next.js frontend for onboarding, plan review, and feedback tracking.
+FastAPI, LangGraph, MongoDB, optional Ollama inference and Next.js produce structured
+workout plans. Passing technical checks does not establish medical safety.
 
-## Executive Summary
+## Local setup
 
-`Workout Agent` is an applied AI systems project focused on a realistic product problem: generating personalized workout plans without relying on a single monolithic prompt.
-
-Instead of treating plan generation as one-shot text generation, the system breaks the workflow into specialized agent stages with typed state, explicit safety review, deterministic post-processing, persistence, and a user-facing web application.
-
-In practice, this project demonstrates:
-- multi-agent orchestration with LangGraph
-- local LLM integration through Ollama
-- schema-first backend design with FastAPI and Pydantic v2
-- MongoDB-backed storage for plans, exercises, and feedback
-- full-stack delivery with a typed Next.js frontend
-- repeatable verification through smoke and end-to-end API checks
-
-## Why This Project Is Interesting
-
-- It mixes probabilistic LLM reasoning with deterministic safeguards where correctness matters.
-- It treats safety as part of system design, not as a cosmetic afterthought.
-- It includes both backend architecture and frontend product delivery.
-- It is structured like a real application, not just an experiment notebook or prompt demo.
-
-## Overview
-
-`workout-agent` is built around a practical idea: workout generation should not be handled by a single prompt. Instead, the planning workflow is decomposed into specialized stages that each solve one part of the problem: intake, safety interpretation, exercise selection, scheduling, progression, risk review, explainability, and export.
-
-This repository contains:
-- A Python backend with an 8-agent LangGraph pipeline
-- A MongoDB-backed persistence layer for users, plans, exercises, and feedback logs
-- A local LLM integration through Ollama and Qwen2.5 models
-- A typed REST API built with FastAPI
-- A Next.js frontend for onboarding, generation flow, dashboard, and plan detail pages
-- Containerization assets for local multi-service deployment
-
-## Core Capabilities
-
-- Personalized plan generation from user profile and training constraints
-- Shared typed orchestration state across specialized agents
-- Hard safety review stage before plan export
-- Explainable output for key planning decisions
-- Plan persistence and retrieval via REST API
-- Session feedback logging for future adaptation workflows
-- Frontend onboarding and plan review flow connected to the backend API
-
-## Architecture
-
-The backend uses a staged agent pipeline orchestrated with LangGraph `StateGraph`.
-
-### Architecture Diagram
-
-```text
-                        +----------------------+
-                        |   Next.js Frontend   |
-                        | onboarding/dashboard |
-                        +----------+-----------+
-                                   |
-                                   | HTTP
-                                   v
-                     +-------------+-------------+
-                     |       FastAPI Backend     |
-                     |  typed API + app runtime  |
-                     +-------------+-------------+
-                                   |
-                                   v
-                     +-------------+-------------+
-                     |      LangGraph Pipeline   |
-                     |      shared AgentState    |
-                     +-------------+-------------+
-                                   |
-      ----------------------------------------------------------------------
-      |            |              |              |             |             |
-      v            v              v              v             v             v
- +---------+  +-----------+  +-----------+  +-----------+  +-----------+  +-----------+
- | intake  |->| constraints|->| exercise  |->| schedule  |->| progress  |->|   risk    |
- | agent   |  |   agent    |  | selector  |  |  maker    |  | planner   |  | assessment|
- +---------+  +-----------+  +-----------+  +-----------+  +-----------+  +-----------+
-                                                                                  |
-                                                                                  | loop on critical issues
-                                                                                  v
-                                                                            +-----------+
-                                                                            | selector  |
-                                                                            +-----------+
-                                                                                  |
-                                                                                  v
-                                                                            +-----------+
-                                                                            | explain-  |
-                                                                            | ability   |
-                                                                            +-----------+
-                                                                                  |
-                                                                                  v
-                                                                            +-----------+
-                                                                            | plan      |
-                                                                            | export    |
-                                                                            +-----------+
-
-                     External services:
-                     - Ollama for local LLM inference
-                     - MongoDB for exercises, users, plans, session logs
-```
-
-### Agent Pipeline
-
-1. `information_receiver`
-2. `constraint_receiver`
-3. `exercise_selector`
-4. `schedule_maker`
-5. `progress_planner`
-6. `risk_assessment`
-7. `explainability`
-8. `plan_export`
-
-### Orchestration Model
-
-- All agents receive and return a shared `AgentState`
-- Each agent is an isolated async module with `async def run(state: AgentState) -> AgentState`
-- `risk_assessment` can force a loop back to `exercise_selector` when critical issues are detected
-- Errors are accumulated into `state.errors` rather than being silently swallowed
-- Runtime services are injected into state rather than accessed globally
-
-### Safety Model
-
-Safety is treated as a first-class concern rather than a post-processing note.
-
-- User injuries, conditions, and restrictions are normalized into contraindications
-- Candidate exercises are filtered against equipment and constraint data
-- Risk review operates as a dedicated pipeline stage
-- The scheduling layer applies deterministic routing rules to reduce category leakage across training days
-
-## Tech Stack
-
-### Backend
-
-- Python 3.11
-- FastAPI
-- Uvicorn
-- LangGraph
-- Ollama
-- Qwen2.5 local models
-- MongoDB
-- Motor
-- Pydantic v2
-- Poetry
-
-### Frontend
-
-- Next.js App Router
-- React
-- TypeScript
-- Tailwind CSS
-- shadcn/ui
-- Framer Motion
-- React Three Fiber
-- Zustand
-
-### Tooling
-
-- Pytest
-- Ruff
-- MyPy
-- Docker
-- Docker Compose
-
-## Repository Layout
-
-```text
-.
-├── workout_agent/              # Python backend package
-│   ├── agents/                 # 8 specialized pipeline agents
-│   ├── api/                    # FastAPI routes, schemas, dependencies
-│   ├── core/                   # settings and shared state
-│   ├── db/                     # Mongo connection and repositories
-│   ├── models/                 # Pydantic domain and API models
-│   └── services/               # graph, runtime, planner, Ollama client
-├── scripts/                    # seed, smoke, API and graph verification scripts
-├── b_sCMmptobhu2/              # Next.js frontend application
-├── Dockerfile
-├── docker-compose.yml
-├── pyproject.toml
-└── Makefile
-```
-
-## Backend Design Notes
-
-### Typed State and Models
-
-The backend uses strongly typed Pydantic models and a shared `TypedDict` orchestration state.
-
-Important model families include:
-- user profile and availability models
-- exercise and prescription models
-- weekly schedule and progression models
-- safety assessment and explainability models
-- API response wrappers and feedback payloads
-
-### API Design
-
-All HTTP endpoints return a standard typed wrapper:
-
-```json
-{
-  "success": true,
-  "data": {},
-  "error": null,
-  "request_id": "..."
-}
-```
-
-This keeps client handling consistent across success and failure paths.
-
-### Persistence
-
-MongoDB collections currently support:
-- `users`
-- `workout_plans`
-- `session_logs`
-- `exercises`
-
-The exercise collection acts as the knowledge base for retrieval-driven selection.
-
-## Frontend Overview
-
-The frontend is designed as a product-facing experience rather than a demo shell.
-
-Implemented flows include:
-- marketing landing page
-- onboarding flow for user plan generation
-- generation screen with agent-processing visualization
-- dashboard for previously generated plans
-- plan detail page with session feedback submission
-
-The frontend consumes the FastAPI API through a typed client layer and stores active plan state in Zustand.
-
-## REST API
-
-### Health
-
-- `GET /health`
-
-Returns runtime health status wrapped in the shared API envelope.
-
-### Plans
-
-- `POST /v1/plans/generate`
-- `GET /v1/plans/{plan_id}`
-- `GET /v1/users/{user_id}/plans`
-- `POST /v1/plans/{plan_id}/feedback`
-
-### Example Request
-
-```bash
-curl -X POST "http://localhost:8000/v1/plans/generate" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "user_profile": {
-      "user_id": "user-123",
-      "goals": ["build muscle", "lose fat"],
-      "metrics": {
-        "age": 29,
-        "height_cm": 178,
-        "weight_kg": 82,
-        "sex": "male"
-      },
-      "availability": {
-        "days_per_week": 4,
-        "minutes_per_session": 60,
-        "preferred_days": ["Monday", "Tuesday", "Thursday", "Saturday"]
-      },
-      "equipment": ["barbell", "dumbbells", "rack"],
-      "experience_level": "intermediate",
-      "notes": "Prefer compound lifts first in each workout"
-    },
-    "constraints": {
-      "injuries": ["left_knee_pain"],
-      "chronic_conditions": [],
-      "restrictions": ["avoid deep knee flexion under heavy load"],
-      "contraindications": []
-    },
-    "weeks": 4,
-    "use_eval_model": false
-  }'
-```
-
-## Local Development
-
-### Prerequisites
-
-- Python 3.11
-- Poetry
-- Node.js + npm
-- MongoDB available on `localhost:27017`
-- Ollama available on `localhost:11434`
-- Local Qwen2.5 models pulled in Ollama
-
-### Backend Setup
-
-```bash
-poetry install
-```
-
-Copy environment file:
-
-```bash
-cp .env.example .env
-```
-
-On Windows PowerShell:
+Requirements: Python 3.11+, Poetry, MongoDB, Node.js 22.18+ and npm.
+Use committed lock files. From the project root in PowerShell:
 
 ```powershell
 Copy-Item .env.example .env
+poetry install
+poetry run python scripts/seed_exercises.py
+poetry run python scripts/seed_medical_constraints.py
+poetry run uvicorn workout_agent.main:app --host 127.0.0.1 --port 8000
 ```
 
-Seed the exercise collection:
+Start MongoDB first. The example uses localhost:27017, database workout_agent,
+and DISABLE_LLM_CALLS=true. The seed scripts write the catalog into that database;
+choose a dedicated demo database. In another terminal:
 
-```bash
-make seed
+```powershell
+Set-Location b_sCMmptobhu2
+npm ci
+$env:NEXT_PUBLIC_API_URL = 'http://localhost:8000'
+npm run build
+npm run start -- --hostname 127.0.0.1
 ```
 
-Run the backend:
+Open http://localhost:3000. Development mode is npm run dev.
+NEXT_PUBLIC_API_URL is baked into the production build.
 
-```bash
-make dev
+For model-enabled runs, pull qwen2.5:1.5b into Ollama, set DISABLE_LLM_CALLS=false
+and the appropriate OLLAMA_BASE_URL. The 600-second timeout is per HTTP call,
+not per complete plan. CPU runs can take several minutes. Both configured model
+tags default to qwen2.5:1.5b; use_eval_model only selects a tag, not an experiment.
+
+```powershell
+ollama pull qwen2.5:1.5b
 ```
 
-### Frontend Setup
+Docker helpers remain available after creating .env:
 
-```bash
-cd b_sCMmptobhu2
-npm install
-Copy-Item .env.local.example .env.local
-npm run dev
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/dev-up.ps1 -Rebuild
 ```
 
-Frontend default URL:
+The optional override is docker-compose.llm.yml. Pull the model inside its Ollama
+container. Compose exposes Ollama on host port 11435. Current verification used
+local processes, not Docker; it does not certify the Docker deployment.
+This prototype has no authentication and is intended for local synthetic-data evaluation.
 
-- `http://localhost:3000`
+## Implemented behaviour
 
-Backend default URL:
+- Profile, equipment, availability and reported-constraint intake.
+- Structured catalog lookup and deterministic equipment/known-constraint filtering.
+- Unknown constraints produce review flags.
+- Push/Pull/Lower/Upper routing and weekday/recovery checks.
+- API supports 1–24 weeks; onboarding offers 2–5 days per week.
+- Actual repetition/RPE changes in repeating four-week cycles, including deloads.
+- Documented duration estimates and budget fitting reserving time for peak repetitions.
+- Plan/exercise review issues, explanations, persistence and live SSE progress.
+- Plan history and stored feedback.
 
-- `http://localhost:8000`
+Feedback does not automatically change plans. Progression is predefined and does
+not infer kilogram loads without performance data. Duration is a planning proxy,
+not a measured workout. The 52-exercise/14-constraint corpus is not clinically validated.
 
-## Verification Scripts
-
-The repository includes executable verification helpers.
-
-### Smoke Test
-
-Validates imports and state schema without requiring live external services.
-
-```bash
-python scripts/smoke_test.py
-```
-
-Expected output:
+## Workflow and storage
 
 ```text
-ALL IMPORTS OK
-STATE SCHEMA OK
+Next.js -> FastAPI -> LangGraph
+information_receiver -> constraint_receiver -> exercise_selector
+-> schedule_maker -> progress_planner -> risk_assessment
+   critical issues: bounded retry through exercise_selector
+-> explainability -> plan_export
+
+MongoDB: users, workout_plans, exercises, medical_constraints, session_logs
+Ollama: optional local inference
 ```
 
-### Graph Direct Run
+Eight sequential roles combine model calls and deterministic rules; export is
+deterministic. They are not eight models or parallel workers. Started/completed
+events and disabled/failed model-call events are separate. A successful final plan
+does not prove every model call succeeded. Optional vector retrieval was not tested.
 
-Runs the full LangGraph workflow directly, bypassing HTTP, using a hardcoded test profile.
+## API and UI
 
-```bash
-poetry run python scripts/run_graph_direct.py
+- GET /health
+- POST /v1/plans/generate
+- GET /v1/plans/{plan_id}
+- GET /v1/users/{user_id}/plans
+- POST /v1/plans/{plan_id}/feedback
+- GET /v1/sessions/{request_id}/events
+- GET /v1/sessions/{request_id}/events/stream
+- GET /v1/constraints/catalog
+- GET /v1/constraints/search?q=shoulder%20pain
+
+Request schemas are at /docs. UI pages: /, /onboarding, /generating,
+/plan/[planId], /dashboard. SSE reflects recorded workflow events for a request_id.
+Infeasible generation fails instead of persisting an empty successful plan.
+
+## Checks and measured comparison
+
+```powershell
+poetry run python -m ruff check workout_agent tests experiments
+poetry run python -m pytest -q
+poetry run python scripts/e2e_check.py
 ```
 
-Useful for:
-- checking agent-by-agent execution
-- inspecting final plan structure
-- validating `state.errors[]`
+From b_sCMmptobhu2:
 
-### API Integration Check
-
-Runs an end-to-end backend API flow:
-- health
-- generate plan
-- fetch generated plan
-- list user plans
-- submit feedback
-
-```bash
-python scripts/e2e_check.py
+```powershell
+npm run lint
+npm run typecheck
+npm run test:api
+npm run build
 ```
 
-Current verified output:
+Recorded on 8 October 2026: 142 backend/evaluator tests and Ruff passed.
+Frontend lint, types, three normalization tests and production build passed.
+Real MongoDB/HTTP checks passed 5/5 (existing checker) and 24/24 (additional harness),
+including persistence, live SSE, constraints, feedback and failure paths.
+Desktop UI testing completed onboarding, four-week display, feedback and history.
+Integration/UI checks used deterministic mode; they are not real-model evidence.
 
-```text
-5/5 checks passed
+See experiments/PROTOCOL.txt for the separately registered real-model comparison.
+The hybrid workflow and one LLM role share eligible catalogs. This compares whole
+systems and does not isolate the causal effect of agent count. Failures remain
+in denominators. Main, pilots and deterministic sanity results are separate.
+
+Predeclared main command (adjust Ollama address to your installation):
+
+```powershell
+poetry run python -m experiments.runner --mode llm --base-url http://127.0.0.1:11434 --model qwen2.5:1.5b --weeks 1 --repeats 1 --timeout 600 --num-ctx 32768 --num-predict 12288 --num-thread 8 --output results/main
 ```
 
-## Docker
+Four-week deterministic software sanity:
 
-### Build Backend Image
-
-```bash
-docker build -t workout-agent-backend .
+```powershell
+poetry run python -m experiments.runner --mode sanity --weeks 4 --repeats 1 --output results/sanity
 ```
 
-### Run Full Stack with Compose
+Raw requests/responses, errors, plans, metrics, tokens, source hashes and model digest
+are saved. Resume requires matching code/configuration. Do not pool pilots with main
+results or describe disabled-model tests as LLM experiments. A one-week experiment
+cannot establish long-term efficacy or adaptation. Adjacent evidence deliverables
+contain actual run records; no expected outcome is presented as a measurement.
 
-```bash
-docker compose up --build
+### Set-ups and model providers
+
+Without `--arms` the runner behaves as before: `--mode llm` runs `multi_agent` and
+`single_agent`, `--mode sanity` runs `deterministic`, against local Ollama.
+`--arms` picks any comma-separated subset of:
+
+| Arm | What it runs |
+| --- | --- |
+| `single_call` | One model call returning the whole plan, strictly validated (same as `single_agent`). |
+| `single_call_repair` | The same single call, then the real workflow replays its answer through every deterministic rule: eligibility filtering, selection repair, time fitting, fixed progression, status assessment. An unusable answer means every role takes its fallback. |
+| `workflow_no_repair` | The eight-role workflow using only model answers: no fallback, repair or risk retry. A missing or unusable answer fails the attempt and is recorded. |
+| `workflow_full` | The full workflow with fallbacks, repairs and retries (same as `multi_agent`). |
+| `deterministic` | The workflow with model calls disabled. |
+
+Provider: `--provider ollama|anthropic` (default: env `LLM_PROVIDER`, else `ollama`).
+For Anthropic, the key is read only from env `ANTHROPIC_API_KEY`; it is never logged.
+Optional env `ANTHROPIC_MODEL` (default `claude-sonnet-5-5`), `ANTHROPIC_VERSION`
+(default `2026-10-21`) and `ANTHROPIC_EFFORT` (default `high`), or the matching
+`--model`, `--anthropic-version` and `--anthropic-effort` flags.
+Requests send `thinking: {type: adaptive}` and `output_config.effort`, with
+`--num-predict` as `max_tokens`. The API rejects `temperature`, so none is sent, and
+the manifest records `temperature_settable: false`. Seed, context size and thread
+count apply to Ollama only. Each call logs input, output and thinking tokens, the stop
+reason and the wall time.
+
+```powershell
+# All four set-ups plus the control on local Ollama
+poetry run python -m experiments.runner --arms single_call,single_call_repair,workflow_no_repair,workflow_full,deterministic --model qwen2.5:1.5b --weeks 1 --repeats 1 --timeout 600 --num-ctx 32768 --num-predict 12288 --num-thread 8 --output results/setups-ollama
+
+# The same on Anthropic (export ANTHROPIC_API_KEY first)
+poetry run python -m experiments.runner --provider anthropic --arms single_call,single_call_repair,workflow_no_repair,workflow_full,deterministic --weeks 1 --repeats 1 --timeout 600 --num-predict 12288 --output results/setups-anthropic
 ```
 
-Compose services:
-- `backend`
-- `mongo`
-- `ollama`
+### Provider API errors and resume
 
-Persistent named volumes:
-- `mongo_data`
-- `ollama_data`
+Every refused model call records its HTTP status and the provider's error body (type,
+message, request_id; never headers or the key) in the raw log, the call record, the trial's
+`errors` and its `llm_failure` events. HTTP 400 (for example "You have reached your specified
+API usage limits"), 401, 403 and 404 end the run: the current trial is written with
+`generation_status: aborted_api_error`, no further call or trial starts, and the runner exits
+with code 3. 429 and 5xx (529 overloaded) are retried up to five tries, honouring
+`retry-after` (else 2, 4, 8, 16 s; at most 300 s), then end the run the same way. The wait is
+recorded as `retry_wait_seconds` and is included in the trial latency.
 
-## Engineering Highlights
+`--resume DIR_OR_RESULTS_JSONL --output NEW_DIR` reuses every trial of the earlier run with no
+provider error (no 4xx/5xx answer, not aborted) and reruns the rest with the same trial ids,
+seeds and order. The earlier run must have the same configuration (checked against its
+manifest when one is beside the results file) and the same requests. `manifest.json` of the
+new directory lists `resume.reused`, `resume.rerun` and `resume.contaminated_in_source`.
+Restarting an output directory that contains such trials is refused.
+`python -m experiments.contaminated RESULTS.jsonl [--write-clean OUT.jsonl]` lists the
+affected trials per arm.
 
-- Asynchronous backend architecture end-to-end
-- Typed API contracts on both backend and frontend
-- Multi-agent orchestration with explicit state transitions
-- Retrieval-aware exercise selection against stored exercise documents
-- Dedicated safety review stage with loopback support
-- Deterministic post-processing where LLM-only routing proved unreliable
-- End-to-end API verification script for repeatable regression checks
+The application uses the same switch: `LLM_PROVIDER=anthropic` together with
+`ANTHROPIC_API_KEY`, and optionally `ANTHROPIC_MODEL`, `ANTHROPIC_EFFORT` and
+`ANTHROPIC_MAX_TOKENS` (default 12288).
 
-## Resume-Oriented Highlights
+## Files and limits
 
-If this repository is being reviewed as portfolio work, the most relevant engineering signals are:
+workout_agent/ contains application code; tests/ software checks; experiments/ the
+comparison; scripts/ seed and operational helpers; b_sCMmptobhu2/ the frontend.
 
-- Designed and implemented a multi-stage LLM workflow instead of relying on a single prompt chain
-- Built a typed, async FastAPI backend with explicit runtime wiring and structured error handling
-- Integrated local-model inference via Ollama into a production-style service boundary
-- Used deterministic rule enforcement to correct failure modes where LLM outputs were not reliable enough
-- Delivered full-stack functionality, including API integration, onboarding UX, dashboard views, and feedback submission
-- Added practical operational tooling: smoke tests, end-to-end checks, Docker image, and Compose stack
-
-## What This Project Demonstrates
-
-This project is a good representation of practical applied AI engineering rather than prompt-only prototyping.
-
-It demonstrates:
-- decomposition of a complex LLM workflow into specialized agents
-- disciplined schema-first design around LLM outputs
-- integration of local inference runtimes into production-style services
-- mixing probabilistic reasoning with deterministic guards
-- full-stack delivery across backend, frontend, persistence, and containerization
-
-## Limitations and Future Work
-
-Current limitations:
-- local-model inference time is still significant for full plan generation
-- exercise routing quality is improved, but still an area for continued refinement
-- feedback currently stores session logs, but adaptive re-planning is only partially implemented
-- deployment orchestration is prepared at the container level, but not yet production hosted
-
-Potential next steps:
-- pre-computed exercise embeddings and stronger retrieval ranking
-- richer plan validation and scheduling heuristics
-- auth and user identity management
-- background jobs for long-running generation requests
-- hosted deployment with externalized persistence and model runtime strategy
-
-## License
-
-No license file is currently included in this repository.
+Limits: small corpus, incomplete constraint coverage, no clinical/user study,
+no authentication, no automatic feedback adaptation, no verified vector deployment.
+Model, hardware and schema choices limit generalization. The original repository
+does not supply a license file.

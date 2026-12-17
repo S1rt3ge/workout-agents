@@ -4,7 +4,14 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field, field_validator
 
-from workout_agent.agents.common import call_structured_llm, log_agent_event, normalize_free_text
+from workout_agent.agents.common import (
+    ModelAnswerError,
+    call_structured_llm,
+    log_agent_event,
+    normalize_free_text,
+    strict_llm,
+)
+from workout_agent.agents.planning_rules import annotate_duration, fit_day_to_budget
 from workout_agent.agents.prompts import SCHEDULE_MAKER_PROMPT
 from workout_agent.core.state import AgentState, append_error
 from workout_agent.models.domain import (
@@ -179,18 +186,49 @@ class ScheduleMakerOutput(BaseModel):
         raise TypeError("coach_notes must be a string or a list of strings")
 
 
-def _build_default_day_templates(days_per_week: int) -> list[DayTemplate]:
-    names = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+DEFAULT_DAY_NAMES = {
+    1: ["Monday"],
+    2: ["Monday", "Tuesday"],
+    3: ["Monday", "Wednesday", "Friday"],
+    4: ["Monday", "Tuesday", "Thursday", "Saturday"],
+    5: ["Monday", "Tuesday", "Thursday", "Friday", "Saturday"],
+    6: list(WEEKDAYS[:6]),
+    7: list(WEEKDAYS),
+}
+
+
+def _canonical_day_name(value: str) -> str | None:
+    normalized = value.strip().lower()
+    return next(
+        (day for day in WEEKDAYS if normalized in {day.lower(), day[:3].lower()}), None
+    )
+
+
+def _schedule_day_names(days_per_week: int, preferred_days: list[str] | None = None) -> list[str]:
+    """Use valid preferences, then fill remaining slots with distinct weekdays."""
+
+    names: list[str] = []
+    for value in [*(preferred_days or []), *DEFAULT_DAY_NAMES[days_per_week], *WEEKDAYS]:
+        day = _canonical_day_name(value)
+        if day is not None and day not in names:
+            names.append(day)
+        if len(names) == days_per_week:
+            break
+    return sorted(names, key=WEEKDAYS.index)
+
+
+def _build_default_day_templates(
+    days_per_week: int, preferred_days: list[str] | None = None
+) -> list[DayTemplate]:
     templates: list[DayTemplate] = []
+    name_sequence = _schedule_day_names(days_per_week, preferred_days)
     if days_per_week >= 4:
         focus_sequence = ["Push", "Lower Body", "Pull", "Upper Body"]
-        name_sequence = ["Monday", "Tuesday", "Thursday", "Saturday"]
     elif days_per_week == 3:
         focus_sequence = ["Push", "Pull", "Lower Body"]
-        name_sequence = ["Monday", "Wednesday", "Friday"]
     else:
         focus_sequence = ["Full Body", "Conditioning"]
-        name_sequence = names
 
     for index in range(days_per_week):
         focus = focus_sequence[index % len(focus_sequence)]
@@ -199,28 +237,39 @@ def _build_default_day_templates(days_per_week: int) -> list[DayTemplate]:
                 day_name=name_sequence[index],
                 focus=focus,
                 recovery_hours_after_day=48 if "Lower" in focus or "Leg" in focus else 36,
-                warmup_note="5-10 min dynamic warm-up focused on the primary joints used today.",
-                cooldown_note="Finish with light mobility and easy breathing for 3-5 minutes.",
+                warmup_note="5 min dynamic warm-up, included in the session estimate.",
+                cooldown_note="3 min light mobility, included in the session estimate.",
             )
         )
     return templates
 
 
 def _normalize_day_templates(
-    day_templates: list[DayTemplate], days_per_week: int
+    day_templates: list[DayTemplate],
+    days_per_week: int,
+    preferred_days: list[str] | None = None,
 ) -> list[DayTemplate]:
     if len(day_templates) != days_per_week:
-        return _build_default_day_templates(days_per_week)
+        return _build_default_day_templates(days_per_week, preferred_days)
 
     generic_focuses = {"lower body strength", "upper body strength", "full body", "active recovery"}
     template_focuses = {template.focus.strip().lower() for template in day_templates}
     if days_per_week == 4 and template_focuses == {"upper body", "lower body", "push", "pull"}:
-        return _build_default_day_templates(days_per_week)
+        return _build_default_day_templates(days_per_week, preferred_days)
     if len(template_focuses) < min(days_per_week, 3):
-        return _build_default_day_templates(days_per_week)
+        return _build_default_day_templates(days_per_week, preferred_days)
     if template_focuses.issubset(generic_focuses) and days_per_week >= 4:
-        return _build_default_day_templates(days_per_week)
-    return day_templates
+        return _build_default_day_templates(days_per_week, preferred_days)
+
+    names = [_canonical_day_name(template.day_name) for template in day_templates]
+    has_preferences = any(_canonical_day_name(value) for value in preferred_days or [])
+    if has_preferences or None in names or len(set(names)) != days_per_week:
+        names = _schedule_day_names(days_per_week, preferred_days)
+    normalized = [
+        template.model_copy(update={"day_name": name})
+        for template, name in zip(day_templates, names, strict=True)
+    ]
+    return sorted(normalized, key=lambda template: WEEKDAYS.index(template.day_name))
 
 
 def categorize_exercise(exercise_name: str) -> str:
@@ -745,7 +794,7 @@ def _chunk_exercises_by_day(
     weeks: list[WeekPlan] = []
 
     def build_day_prescriptions(
-        template: DayTemplate, day_index: int, week_number: int
+        template: DayTemplate, day_index: int
     ) -> list[ExercisePrescription]:
         ranked = enforce_day_routing(
             template.focus,
@@ -758,7 +807,8 @@ def _chunk_exercises_by_day(
         if not ranked:
             return []
 
-        offset = (week_number - 1) * len(day_templates) + day_index
+        # Keep exercise identity/order stable so weekly progression has a real baseline.
+        offset = day_index
         rotated = ranked[offset % len(ranked) :] + ranked[: offset % len(ranked)]
         prescriptions: list[ExercisePrescription] = []
         used_ids: set[str] = set()
@@ -771,13 +821,18 @@ def _chunk_exercises_by_day(
             sets = (
                 4 if template.focus in {"Upper Body", "Lower Body", "Push", "Pull", "Legs"} else 3
             )
-            reps = "6-10" if exercise.category == "strength" else "10-15"
-            rest_seconds = 120 if exercise.category == "strength" else 75
-            notes: list[str] = []
-            if template.warmup_note:
-                notes.append(f"Warm-up: {template.warmup_note}")
-            if template.cooldown_note:
-                notes.append(f"Cool-down: {template.cooldown_note}")
+            category = (exercise.category or "strength").lower()
+            if category in {"cardio", "hiit", "flexibility"}:
+                reps = "60 s" if category == "cardio" else "30 s"
+                sets = 3
+                rest_seconds = 60
+            else:
+                reps = "6-10"
+                rest_seconds = 120
+            notes = [
+                "Session estimate includes one 5-minute warm-up and one 3-minute cool-down; "
+                "do not repeat them for every exercise."
+            ]
             prescriptions.append(
                 ExercisePrescription(
                     exercise_id=exercise.exercise_id,
@@ -794,7 +849,7 @@ def _chunk_exercises_by_day(
     for week in range(1, requested_weeks + 1):
         day_plans: list[DayPlan] = []
         for day_index, template in enumerate(day_templates):
-            prescriptions = build_day_prescriptions(template, day_index, week)
+            prescriptions = build_day_prescriptions(template, day_index)
 
             day_plans.append(
                 DayPlan(
@@ -814,6 +869,9 @@ async def run(state: AgentState) -> AgentState:
     """Create weekly schedule and exercise distribution."""
 
     agent = "schedule_maker"
+    # A failed reselection must not leave a previous attempt's schedule available for export.
+    state["weekly_schedule"] = []
+    state["plan_context"].pop("coach_notes", None)
     await log_agent_event(state, agent=agent, event="started")
 
     profile = state["user_profile"]
@@ -832,6 +890,7 @@ async def run(state: AgentState) -> AgentState:
         system_prompt=SCHEDULE_MAKER_PROMPT,
         payload={
             "days_per_week": profile.availability.days_per_week,
+            "minutes_per_session": profile.availability.minutes_per_session,
             "preferred_days": profile.availability.preferred_days,
             "experience_level": profile.experience_level,
             "selected_exercises": [
@@ -842,24 +901,60 @@ async def run(state: AgentState) -> AgentState:
         record_error_on_failure=False,
     )
 
-    day_templates = (
-        output.day_templates
-        if output and output.day_templates
-        else _build_default_day_templates(profile.availability.days_per_week)
-    )
-    day_templates = _normalize_day_templates(day_templates, profile.availability.days_per_week)
+    strict = strict_llm(state)
+    if strict:
+        if not (output and output.day_templates):
+            raise ModelAnswerError(f"{agent}: the model answer has no day templates")
+        day_templates = output.day_templates
+    else:
+        day_templates = (
+            output.day_templates
+            if output and output.day_templates
+            else _build_default_day_templates(
+                profile.availability.days_per_week, profile.availability.preferred_days
+            )
+        )
+        day_templates = _normalize_day_templates(
+            day_templates, profile.availability.days_per_week, profile.availability.preferred_days
+        )
     resolved_constraints = state["resolved_constraints"]
+    # The role's model answer has no exercise-to-day assignment, so routing still assigns
+    # exercises; strict mode drops only its constraint-based exercise filters.
     weekly_schedule = _chunk_exercises_by_day(
         day_templates,
         state["requested_weeks"],
         selected_exercises,
-        knee_sensitive=_has_knee_constraint(state["constraints"], resolved_constraints),
-        shoulder_sensitive=_has_shoulder_constraint(state["constraints"], resolved_constraints),
-        pressure_sensitive=_has_pressure_constraint(state["constraints"], resolved_constraints),
+        knee_sensitive=not strict
+        and _has_knee_constraint(state["constraints"], resolved_constraints),
+        shoulder_sensitive=not strict
+        and _has_shoulder_constraint(state["constraints"], resolved_constraints),
+        pressure_sensitive=not strict
+        and _has_pressure_constraint(state["constraints"], resolved_constraints),
     )
 
     if not weekly_schedule:
         append_error(state, agent=agent, message="Schedule generation produced no week plans")
+        return state
+    if any(
+        not week.days or any(not day.exercises for day in week.days) for week in weekly_schedule
+    ):
+        append_error(
+            state,
+            agent=agent,
+            message="Selected exercises could not fill every scheduled training session",
+        )
+        return state
+
+    try:
+        for week in weekly_schedule:
+            week.days = [
+                annotate_duration(day)
+                if strict
+                else fit_day_to_budget(day, profile.availability.minutes_per_session)
+                for day in week.days
+            ]
+    except ValueError as exc:
+        append_error(state, agent=agent, message=f"Session time fitting failed: {exc}")
         return state
 
     state["weekly_schedule"] = weekly_schedule

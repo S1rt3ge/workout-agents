@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field
 
-from workout_agent.agents.common import call_structured_llm, log_agent_event, unique_preserve_order
+from workout_agent.agents.common import (
+    ModelAnswerError,
+    call_structured_llm,
+    log_agent_event,
+    strict_llm,
+    unique_preserve_order,
+)
 from workout_agent.agents.prompts import EXPLAINABILITY_PROMPT
 from workout_agent.core.state import AgentState, append_error
 from workout_agent.models.domain import DecisionExplanation, MedicalConstraint
@@ -18,48 +24,23 @@ class ExplainabilityOutput(BaseModel):
     explanations: list[DecisionExplanation] = Field(default_factory=list)
 
 
-class LlmExplanationItem(BaseModel):
-    """Flexible explainability item from the LLM."""
-
-    decision_id: str
-    category: str = "general"
-    explanation: str
-
-    model_config = ConfigDict(extra="ignore")
-
-    @field_validator("decision_id", mode="before")
-    @classmethod
-    def _coerce_decision_id(cls, value: object) -> str:
-        return str(value)
-
-
-def _normalize_llm_explanation_output(
-    raw_output: ExplainabilityOutput | None,
-) -> ExplainabilityOutput | None:
-    if raw_output is None:
-        return None
-
-    normalized: list[DecisionExplanation] = []
-    for item in raw_output.explanations:
-        normalized.append(
-            DecisionExplanation(
-                decision_id=str(item.decision_id),
-                title=item.title,
-                rationale=item.rationale,
-                supporting_factors=item.supporting_factors,
-            )
-        )
-    return ExplainabilityOutput(explanations=normalized)
-
-
 def _fallback_explanations(state: AgentState) -> list[DecisionExplanation]:
     profile = state["user_profile"]
     constraints = state["constraints"]
     if profile is None:
         return []
 
-    selected_names = [exercise.name for exercise in state["candidate_exercises"][:5]]
-    safety_issues = state["safety_assessment"].issues if state["safety_assessment"] else []
+    selected_names = unique_preserve_order(
+        [
+            exercise.exercise_name
+            for week in state["weekly_schedule"]
+            for day in week.days
+            for exercise in day.exercises
+        ]
+    )
+    primary_goal = state["plan_context"].get("primary_goal") or profile.goals[0]
+    assessment = state["safety_assessment"]
+    safety_issues = assessment.issues if assessment else []
     first_week = state["weekly_schedule"][:1]
     schedule_details = [
         f"{day.focus}: {', '.join(exercise.exercise_name for exercise in day.exercises[:5])}"
@@ -76,57 +57,55 @@ def _fallback_explanations(state: AgentState) -> list[DecisionExplanation]:
             *constraints.contraindications,
         ]
     progression_summary = []
-    for target in progression_targets[:4]:
-        if target.notes:
-            progression_summary.append(target.notes)
-        else:
-            progression_summary.append(
-                "week "
-                f"{target.week_number}: {target.intensity_delta_pct:+.1f}% intensity, "
-                f"{target.load_adjustment_kg or 0.0:+.1f} kg, "
-                f"{target.rep_adjustment or 0:+d} reps"
-            )
+    for target in progression_targets:
+        progression_summary.append(
+            f"Week {target.week_number}: {target.intensity_delta_pct:+.1f}% intensity, "
+            f"{target.load_adjustment_kg or 0.0:+.1f} kg, "
+            f"{target.rep_adjustment or 0:+d} reps"
+            + (", deload target" if target.deload else "")
+        )
 
     result = [
         DecisionExplanation(
             decision_id="goal_alignment",
             title="Goal-oriented exercise selection",
             rationale=(
-                f"We chose exercises like {', '.join(selected_names[:3])} because they align "
-                "with your primary goal: "
-                f"{state['plan_context'].get('primary_goal', profile.goals[0])}."
+                f"Your stated primary goal is {primary_goal}. "
+                "The planner used your goals and experience level as inputs to exercise selection."
             ),
             supporting_factors=[*profile.goals, f"Experience level: {profile.experience_level}"],
         ),
         DecisionExplanation(
             decision_id="exercise_selection",
-            title="Exercise selection rationale",
+            title="Exercises in your schedule",
             rationale=(
-                f"We selected a mix of movements including {', '.join(selected_names[:4])} "
-                "so you get compound and accessory work that supports muscle gain while "
-                "keeping weekly variety higher."
+                f"Your schedule includes {', '.join(selected_names[:4])}. "
+                f"These are the movements assigned for your {primary_goal} plan."
+                if selected_names
+                else "No exercises have been assigned to your schedule."
             ),
             supporting_factors=selected_names[:5],
         ),
         DecisionExplanation(
             decision_id="schedule_fit",
-            title="Schedule matched to weekly availability",
+            title="Weekly schedule",
             rationale=(
-                f"We distributed training across {profile.availability.days_per_week} days using "
-                f"sessions built around {', '.join(schedule_details[:3])} so the actual exercise "
-                "mix fits your available time and recovery needs."
+                f"You requested {profile.availability.days_per_week} training days per week. "
+                f"Your first week contains {len(first_week[0].days) if first_week else 0} "
+                "scheduled sessions."
             ),
             supporting_factors=[
-                f"Session duration target: {profile.availability.minutes_per_session} minutes",
-                "Recovery considered in day-level planning",
+                *schedule_details,
+                f"Requested session duration: {profile.availability.minutes_per_session} minutes",
             ],
         ),
         DecisionExplanation(
             decision_id="progression_strategy",
             title="Progression approach",
             rationale=(
-                "We progress the plan over four weeks with specific week-by-week changes so "
-                "the workload increases in a controlled way before a deload."
+                f"Your requested plan spans {state['requested_weeks']} weeks and includes "
+                f"{len(progression_targets)} weekly progression targets. "
+                "Review these targets alongside the scheduled exercise prescriptions."
             ),
             supporting_factors=progression_summary,
         ),
@@ -135,14 +114,15 @@ def _fallback_explanations(state: AgentState) -> list[DecisionExplanation]:
     result.append(
         DecisionExplanation(
             decision_id="safety_screening",
-            title="Safety measures applied",
+            title="Automated review record",
             rationale=(
-                "We checked your plan against the constraints you reported and used that "
-                "information to avoid or flag exercises that could aggravate the affected area."
+                f"The automated review recorded {len(safety_issues)} issues for your plan."
+                if assessment is not None
+                else "No automated safety assessment is available for your plan."
             ),
             supporting_factors=constraints_used[:5]
             if constraints_used
-            else ["No major constraints reported"],
+            else ["No constraints reported"],
         )
     )
 
@@ -152,9 +132,9 @@ def _fallback_explanations(state: AgentState) -> list[DecisionExplanation]:
                 decision_id="risk_review",
                 title="Risk review summary",
                 rationale=(
-                    f"We identified {len(safety_issues)} exercise-specific safety concerns and "
-                    "marked them for review so "
-                    "you can swap or modify them before training."
+                    f"The automated review flagged {len(safety_issues)} concerns about "
+                    "the plan or its exercises. Review each issue and its recommendation "
+                    "before using the affected parts of the plan."
                 ),
                 supporting_factors=[issue.exercise_name for issue in safety_issues[:4]],
             )
@@ -171,21 +151,22 @@ def _constraint_explanations(
 
     explanations: list[DecisionExplanation] = []
     for constraint in resolved_constraints[:3]:
-        restricted_movements = (
-            ", ".join(constraint.movement_restrictions[:3]) or "higher-risk loading"
-        )
-        safe_alternatives = ", ".join(constraint.safe_alternatives[:3]) or "lower-risk alternatives"
+        guidance = [f"A knowledge-base profile was retrieved for {constraint.canonical_name}."]
+        if constraint.movement_restrictions:
+            guidance.append(
+                "It lists movement restrictions: "
+                f"{', '.join(constraint.movement_restrictions[:3])}."
+            )
+        if constraint.safe_alternatives:
+            guidance.append(
+                "Its suggested alternatives include "
+                f"{', '.join(constraint.safe_alternatives[:3])}."
+            )
         explanations.append(
             DecisionExplanation(
                 decision_id=f"constraint_{constraint.condition_id}",
-                title=f"Safety adaptation for {constraint.canonical_name}",
-                rationale=(
-                    f"We avoided movements such as {restricted_movements} because your resolved "
-                    f"{constraint.canonical_name.lower()} profile restricts those loading "
-                    "patterns. "
-                    f"Instead, the plan favors options like {safe_alternatives} that remain more "
-                    "compatible with the retrieved training modification profile."
-                ),
+                title=f"Retrieved guidance for {constraint.canonical_name}",
+                rationale=" ".join(guidance),
                 supporting_factors=unique_preserve_order(
                     [
                         f"Condition ID: {constraint.condition_id}",
@@ -233,6 +214,7 @@ async def run(state: AgentState) -> AgentState:
         agent=agent,
         system_prompt=EXPLAINABILITY_PROMPT,
         payload={
+            "requested_weeks": state["requested_weeks"],
             "user_profile": profile.model_dump(mode="python"),
             "constraints": state["constraints"].model_dump(mode="python")
             if state["constraints"]
@@ -243,7 +225,7 @@ async def run(state: AgentState) -> AgentState:
             "weekly_schedule": [
                 week.model_dump(mode="python") for week in state["weekly_schedule"]
             ],
-            "validated_exercise_names": unique_preserve_order(
+            "scheduled_exercise_names": unique_preserve_order(
                 [
                     exercise.exercise_name
                     for week in state["weekly_schedule"]
@@ -253,6 +235,9 @@ async def run(state: AgentState) -> AgentState:
             ),
             "progression_targets": [
                 target.model_dump(mode="python") for target in state["progression_targets"]
+            ],
+            "resolved_constraints": [
+                constraint.model_dump(mode="python") for constraint in state["resolved_constraints"]
             ],
             "safety_assessment": (
                 state["safety_assessment"].model_dump(mode="python")
@@ -264,15 +249,20 @@ async def run(state: AgentState) -> AgentState:
         temperature=0.3,
         record_error_on_failure=False,
     )
-    output = _normalize_llm_explanation_output(output)
-
-    explanations = (
-        output.explanations if output and output.explanations else _fallback_explanations(state)
-    )
-    explanations = _merge_explanations(
-        explanations,
-        _constraint_explanations(state["resolved_constraints"]),
-    )
+    if strict_llm(state):
+        if not (output and output.explanations):
+            raise ModelAnswerError(f"{agent}: the model answer has no explanations")
+        explanations = output.explanations
+    else:
+        explanations = (
+            output.explanations
+            if output and output.explanations
+            else _fallback_explanations(state)
+        )
+        explanations = _merge_explanations(
+            explanations,
+            _constraint_explanations(state["resolved_constraints"]),
+        )
     if not explanations:
         append_error(state, agent=agent, message="No explanations were generated")
         return state

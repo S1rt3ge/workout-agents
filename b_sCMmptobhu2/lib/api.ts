@@ -21,14 +21,99 @@ export interface GeneratePlanRequest {
   restrictions: string[]
 }
 
+export interface ExercisePrescription {
+  exercise_id?: string
+  exercise_name?: string
+  exerciseName?: string
+  sets?: number
+  reps?: string
+  rest_seconds?: number
+  target_rpe?: number | null
+  notes?: string | null
+}
+
+export interface DayPlan {
+  day_name?: string
+  dayName?: string
+  focus?: string
+  recovery_hours_after_day?: number
+  estimated_duration_minutes?: number | null
+  duration_estimate_note?: string | null
+  exercises: ExercisePrescription[]
+}
+
+export interface WeekPlan {
+  week_number?: number
+  weekNumber?: number
+  days: DayPlan[]
+}
+
+export interface ProgressionTarget {
+  week_number: number
+  volume_multiplier: number
+  intensity_delta_pct: number
+  load_adjustment_kg?: number | null
+  rep_adjustment?: number | null
+  target_rpe?: number | null
+  deload?: boolean
+  notes?: string | null
+}
+
+export interface SafetyIssue {
+  exercise_name: string
+  reason: string
+  severity: "low" | "moderate" | "high" | "critical"
+  recommendation?: string | null
+  condition_id?: string | null
+  condition_name?: string | null
+  evidence_level?: string | null
+}
+
+export interface SafetyAssessment {
+  has_critical_issues: boolean
+  issues: SafetyIssue[]
+}
+
+export interface ConstraintSummary {
+  condition_id: string
+  canonical_name: string
+  condition_type: string
+  movement_restrictions: string[]
+  safe_alternatives: string[]
+  affected_body_parts: string[]
+  evidence_level?: string | null
+}
+
+export interface EvidenceSource {
+  title: string
+  url?: string | null
+  year?: number | null
+  issuing_body?: string | null
+  source_type?: string | null
+  recommendation_strength?: string | null
+  clinical_scope_note?: string | null
+}
+
 export interface WorkoutPlan {
   plan_id: string
   status: "approved" | "needs_review" | "failed"
   created_at: string
   week_number: number
-  weekly_schedule: Record<string, any>
-  progression_targets: any[]
+  weekly_schedule: WeekPlan[] | Record<string, DayPlan[]>
+  progression_targets: ProgressionTarget[]
+  safety_assessment: SafetyAssessment | null
+  constraint_summary: ConstraintSummary[]
+  evidence_references: EvidenceSource[]
   explanations: string[]
+}
+
+interface RawWorkoutPlan extends Omit<WorkoutPlan, "week_number" | "explanations" | "safety_assessment" | "constraint_summary" | "evidence_references"> {
+  week_number?: number
+  weeks?: number
+  safety_assessment?: SafetyAssessment | null
+  constraint_summary?: ConstraintSummary[]
+  evidence_references?: EvidenceSource[]
+  explanations?: Array<string | { rationale: string }>
 }
 
 export interface UserPlanSummary {
@@ -59,12 +144,21 @@ const EQUIPMENT_MAP: Record<string, string[]> = {
   Barbell: ["barbell"],
   Dumbbells: ["dumbbells"],
   Rack: ["rack"],
+  Bench: ["bench"],
+  "Exercise mat": ["mat"],
+  "Pull-up bar": ["pull_up_bar"],
   Cables: ["cable_machine"],
   "Resistance bands": ["resistance_band"],
   "Bodyweight only": ["bodyweight"],
   Kettlebell: ["kettlebell"],
   Machines: ["machines"],
+  "Jump rope": ["jump_rope"],
+  "Rowing machine": ["rowing_machine"],
+  "Stationary bike": ["stationary_bike"],
+  Treadmill: ["treadmill"],
 }
+
+export const EQUIPMENT_OPTIONS = Object.keys(EQUIPMENT_MAP)
 
 function normalizeEquipment(items: string[]): string[] {
   return Array.from(
@@ -74,7 +168,7 @@ function normalizeEquipment(items: string[]): string[] {
   )
 }
 
-function normalizePlan(raw: any): WorkoutPlan {
+export function normalizePlan(raw: RawWorkoutPlan): WorkoutPlan {
   return {
     plan_id: raw.plan_id,
     status: raw.status,
@@ -82,8 +176,11 @@ function normalizePlan(raw: any): WorkoutPlan {
     week_number: raw.week_number ?? raw.weeks ?? 0,
     weekly_schedule: raw.weekly_schedule ?? {},
     progression_targets: raw.progression_targets ?? [],
+    safety_assessment: raw.safety_assessment ?? null,
+    constraint_summary: raw.constraint_summary ?? [],
+    evidence_references: raw.evidence_references ?? [],
     explanations: Array.isArray(raw.explanations)
-      ? raw.explanations.map((item: any) =>
+      ? raw.explanations.map((item) =>
           typeof item === "string" ? item : item?.rationale ?? JSON.stringify(item)
         )
       : [],

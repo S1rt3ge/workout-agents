@@ -4,8 +4,9 @@ import { useEffect, useMemo, useState } from "react"
 import Link from "next/link"
 import { useParams } from "next/navigation"
 
-import { getPlan, submitFeedback, type FeedbackRequest, type WorkoutPlan } from "@/lib/api"
+import { getPlan, submitFeedback, type ExercisePrescription, type FeedbackRequest, type WeekPlan, type WorkoutPlan } from "@/lib/api"
 import { useAppStore } from "@/lib/store"
+import { PlanSafety } from "@/components/plan-safety"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -27,7 +28,9 @@ type SessionEntry = {
   weekLabel: string
   dayLabel: string
   sessionNumber: number
-  exercises: Array<{ exercise_name?: string; exerciseName?: string; sets?: number; reps?: string }>
+  estimatedDurationMinutes?: number | null
+  durationEstimateNote?: string | null
+  exercises: ExercisePrescription[]
 }
 
 export default function PlanDetailsPage() {
@@ -70,7 +73,7 @@ export default function PlanDetailsPage() {
       return [] as SessionEntry[]
     }
 
-    const schedule = Array.isArray(plan.weekly_schedule)
+    const schedule: WeekPlan[] = Array.isArray(plan.weekly_schedule)
       ? plan.weekly_schedule
       : Object.entries(plan.weekly_schedule ?? {}).map(([weekLabel, days]) => ({
           week_number: Number(weekLabel.replace(/\D/g, "")) || 1,
@@ -79,13 +82,15 @@ export default function PlanDetailsPage() {
 
     let counter = 1
     const entries: SessionEntry[] = []
-    for (const week of schedule as any[]) {
+    for (const week of schedule) {
       const weekLabel = `Week ${week.week_number ?? week.weekNumber ?? "?"}`
       for (const day of week.days ?? []) {
         entries.push({
           weekLabel,
           dayLabel: day.day_name ?? day.dayName ?? "Session",
           sessionNumber: counter,
+          estimatedDurationMinutes: day.estimated_duration_minutes,
+          durationEstimateNote: day.duration_estimate_note,
           exercises: Array.isArray(day.exercises) ? day.exercises : [],
         })
         counter += 1
@@ -163,6 +168,8 @@ export default function PlanDetailsPage() {
           </div>
         </div>
 
+        <PlanSafety plan={plan} />
+
         <Card className="rounded-none border-border bg-card p-6 shadow-none">
           <h2 className="font-heading text-2xl font-bold">Weekly Schedule</h2>
           <div className="mt-4 grid gap-4">
@@ -187,7 +194,7 @@ export default function PlanDetailsPage() {
                       <DialogHeader>
                         <DialogTitle>Session #{activeSession?.sessionNumber} feedback</DialogTitle>
                         <DialogDescription>
-                          Share completion and perceived difficulty for this session.
+                          Record completion and perceived difficulty for this session. Feedback is saved for review and does not automatically change your plan.
                         </DialogDescription>
                       </DialogHeader>
 
@@ -258,12 +265,22 @@ export default function PlanDetailsPage() {
                   </Dialog>
                 </div>
 
+                {session.estimatedDurationMinutes != null && (
+                  <p className="mt-3 text-sm">Estimated duration: about {Math.round(session.estimatedDurationMinutes)} minutes</p>
+                )}
+                {session.durationEstimateNote && (
+                  <p className="mt-1 text-xs leading-relaxed text-muted-foreground">{session.durationEstimateNote}</p>
+                )}
+
                 <ul className="mt-3 space-y-2 text-sm text-muted-foreground">
                   {session.exercises.map((exercise, index) => (
                     <li key={`${session.sessionNumber}-${index}`} className="border-l-2 border-border pl-3">
                       {exercise.exercise_name ?? exercise.exerciseName ?? "Exercise"}
                       {exercise.sets ? ` — ${exercise.sets} sets` : ""}
                       {exercise.reps ? `, ${exercise.reps} reps` : ""}
+                      {exercise.rest_seconds != null ? ` · Rest ${exercise.rest_seconds}s` : ""}
+                      {exercise.target_rpe != null ? ` · Target RPE ${exercise.target_rpe}/10` : ""}
+                      {exercise.notes && <p className="mt-1 text-xs">{exercise.notes}</p>}
                     </li>
                   ))}
                 </ul>
@@ -274,13 +291,19 @@ export default function PlanDetailsPage() {
 
         <Card className="rounded-none border-border bg-card p-6 shadow-none">
           <h2 className="font-heading text-2xl font-bold">Progression Targets</h2>
+          <p className="mt-2 text-sm text-muted-foreground">
+            The schedule uses a predefined four-week cycle for repetitions, effort and deloads. These changes are applied to the exercise prescriptions; saved feedback does not automatically adjust them.
+          </p>
           <div className="mt-4 grid gap-3 sm:grid-cols-2">
-            {(plan.progression_targets ?? []).map((target: any, index: number) => (
+            {(plan.progression_targets ?? []).map((target, index) => (
               <div key={index} className="border border-border bg-secondary/30 p-4">
                 <p className="text-sm font-semibold">Week {target.week_number ?? index + 1}</p>
                 <p className="mt-2 text-sm text-muted-foreground">
-                  Volume x{target.volume_multiplier ?? "-"} / Intensity {target.intensity_delta_pct ?? "-"}%
+                  Scheduled sets ×{target.volume_multiplier.toFixed(2)} relative to week 1
                 </p>
+                {target.rep_adjustment != null && <p className="mt-1 text-sm text-muted-foreground">Repetitions per set: {target.rep_adjustment >= 0 ? "+" : ""}{target.rep_adjustment} from baseline</p>}
+                {target.target_rpe != null && <p className="mt-1 text-sm text-muted-foreground">Target RPE: {target.target_rpe}/10</p>}
+                {target.deload && <Badge variant="outline" className="mt-2 rounded-none">Deload week</Badge>}
                 {target.notes && <p className="mt-2 text-xs text-muted-foreground">{target.notes}</p>}
               </div>
             ))}

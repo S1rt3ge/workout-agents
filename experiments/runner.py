@@ -1,0 +1,588 @@
+"""Usage: python -m experiments.runner --help. Results are never simulated."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import hashlib
+import json
+import os
+import platform
+import random
+import shutil
+import sys
+import time
+from datetime import UTC, datetime
+from importlib.metadata import version
+from pathlib import Path
+
+import httpx
+
+from experiments.client import (
+    MeasuredAnthropic,
+    MeasuredOllama,
+    append_jsonl,
+    raise_for_api_status,
+)
+from experiments.contaminated import ABORTED, is_contaminated, load_rows
+from experiments.data import (
+    CATALOG,
+    MEDICAL_CONSTRAINTS,
+    PROFILES,
+    baseline_knowledge,
+    request_for,
+    runtime,
+)
+from experiments.metrics import evaluate_plan
+from experiments.report import write_report
+from workout_agent.agents.common import unique_preserve_order
+from workout_agent.core.config import (
+    ANTHROPIC_BASE_URL,
+    ANTHROPIC_EFFORT,
+    ANTHROPIC_MODEL,
+    ANTHROPIC_VERSION,
+)
+from workout_agent.models.domain import WorkoutPlan
+from workout_agent.services.anthropic_client import (
+    ANTHROPIC_MESSAGES_PATH,
+    anthropic_api_key,
+    anthropic_headers,
+)
+from workout_agent.services.planner_service import WorkoutPlannerService
+from workout_agent.services.workout_graph import build_workout_graph
+
+ROOT = Path(__file__).resolve().parents[1]
+# single_agent/multi_agent are the registered v1.1 arms; single_call and workflow_full
+# are the same treatments under the set-up names.
+SINGLE_CALL_ARMS = {"single_agent", "single_call"}
+ARMS = [
+    "deterministic",
+    "multi_agent",
+    "single_agent",
+    "single_call",
+    "single_call_repair",
+    "workflow_no_repair",
+    "workflow_full",
+]
+DEFAULT_BASE_URLS = {"ollama": "http://127.0.0.1:11434", "anthropic": ANTHROPIC_BASE_URL}
+BASELINE_PROMPT = """You are a single-agent workout planning system being evaluated on
+synthetic profiles. Generate one complete WorkoutPlan JSON object matching the provided
+schema, with every requested week and training day explicitly present. Use only exercise
+IDs and exact names from the supplied catalog, and only available equipment (bodyweight
+is always available). Use the supplied medical knowledge for matching reported constraints;
+do not claim clinical safety. Unknown constraints require needs_review status. Respect
+preferred days and session length. Use recognized English weekdays (full names or
+three-letter abbreviations), and
+positive integer repetitions or ascending integer ranges; units may be reps, s or min.
+The evaluation duration proxy is 8 min warmup/cooldown,
+1 min between exercises, 4 sec per repetition using upper bound of a rep range; a reps
+string ending in s means seconds per set. Rest occurs between sets, not after the last set.
+Include exactly one progression target for each week, whose volume_multiplier equals actual total
+sets divided by week 1 sets, and whose target_rpe matches prescriptions. Include useful
+explanations and known medical evidence references, without inventing references. Use
+request_id and user_id from the input and plan_id='single-agent-plan'. Empty schedules do
+not count as success. You may mark a plan needs_review; still output the complete object.
+Return only JSON, without markdown. This system has one role and no tools or hidden
+deterministic plan generator."""
+
+
+def code_fingerprint():
+    paths = [
+        *ROOT.joinpath("workout_agent").rglob("*.py"),
+        *ROOT.joinpath("experiments").rglob("*.py"),
+        ROOT / "scripts/seed_exercises.py",
+        ROOT / "scripts/seed_medical_constraints.py",
+        ROOT / "experiments/PROTOCOL.txt",
+    ]
+    return {
+        str(path.relative_to(ROOT)).replace("\\", "/"): hashlib.sha256(
+            path.read_bytes()
+        ).hexdigest()
+        for path in sorted(paths)
+    }
+
+
+def fingerprint(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()
+
+
+async def single_agent(client, request, model):
+    # No successful fallback plan on HTTP, JSON, or schema failure. Both arms permit
+    # the same three syntax attempts per stage, using compact JSON serialization.
+    output = await client.chat_json(
+        model=model,
+        system_prompt=BASELINE_PROMPT,
+        user_payload={
+            "request": request.model_dump(mode="json"),
+            **baseline_knowledge(request),
+            "output_schema": WorkoutPlan.model_json_schema(),
+        },
+    )
+    # Explicit validation ensures malformed baseline output is a failed trial.
+    return WorkoutPlan.model_validate(output).model_dump(mode="json")
+
+
+class SingleCallReplay:
+    """Answers each workflow role from one single-call plan; it makes no model calls.
+
+    Running the real graph with this client applies exactly the workflow's own
+    deterministic rules (eligibility filtering, selection repair, time fitting, fixed
+    progression, status assessment) to the single call's answer. A role the plan says
+    nothing about, or every role when the answer was unusable, takes the workflow's
+    fallback, as it would after a failed model call.
+    """
+
+    def __init__(self, plan: WorkoutPlan | None):
+        self.stage = None
+        self.answers = {}
+        if plan is None:
+            return
+        first_week = plan.weekly_schedule[0].days if plan.weekly_schedule else []
+        self.answers = {
+            "exercise_selector": {
+                "selected_exercise_ids": unique_preserve_order(
+                    [
+                        exercise.exercise_id
+                        for week in plan.weekly_schedule
+                        for day in week.days
+                        for exercise in day.exercises
+                    ]
+                )
+            },
+            "schedule_maker": {
+                "day_templates": [
+                    day.model_dump(
+                        mode="json", include={"day_name", "focus", "recovery_hours_after_day"}
+                    )
+                    for day in first_week
+                ]
+            },
+            "progress_planner": {
+                "targets": [target.model_dump(mode="json") for target in plan.progression_targets]
+            },
+            "risk_assessment": plan.safety_assessment.model_dump(mode="json"),
+            "explainability": {
+                "explanations": [item.model_dump(mode="json") for item in plan.explanations]
+            },
+        }
+
+    async def chat_json(self, **_):
+        if self.stage not in self.answers:
+            raise ValueError(f"The single-call answer has no usable content for {self.stage}")
+        return self.answers[self.stage]
+
+
+async def single_call_repair(client, request, model):
+    """One model call, then the full workflow's deterministic rules on its answer."""
+
+    errors = []
+    try:
+        plan = WorkoutPlan.model_validate(await single_agent(client, request, model))
+    except Exception as exc:
+        plan = None
+        errors.append({"agent": "single_call", "message": f"{type(exc).__name__}: {exc}"})
+    replay = SingleCallReplay(plan)
+    dependencies = runtime(replay, model=model)
+    service = WorkoutPlannerService(graph=build_workout_graph(), runtime_dependencies=dependencies)
+    response = await service.generate_plan(request)
+    return response, dependencies, plan, errors
+
+
+class RunAbortedError(RuntimeError):
+    """A fatal provider API error; the finished trials are written."""
+
+
+# Resume compares every run option except those that only pick trials. An option added after
+# the earlier run counts as its default, which is what that run used.
+RESUME_DEFAULTS = {"profile_set": "main", "protocol": "1.2"}
+RESUME_IGNORED = {"output", "resume", "profiles", "arms", "mode"}
+
+
+def resume_plan(args, source, planned, profiles, manifest):
+    """Which planned trials the earlier run already measured cleanly; refuse a different set-up."""
+
+    source = Path(source).expanduser().resolve()
+    results = source / "results.jsonl" if source.is_dir() else source
+    source_manifest_path = results.with_name("manifest.json")
+    source_manifest = None
+    if source_manifest_path.exists():
+        source_manifest = json.loads(source_manifest_path.read_text(encoding="utf-8"))
+        old, new = source_manifest["configuration"], manifest["configuration"]
+        differing = sorted(
+            key
+            for key in (set(old) | set(new)) - RESUME_IGNORED
+            if old.get(key, RESUME_DEFAULTS.get(key)) != new.get(key, RESUME_DEFAULTS.get(key))
+        )
+        for key in ("corpus_sha256", "freetext_gold_sha256"):
+            if source_manifest.get(key) != manifest.get(key):
+                differing.append(key)
+        if differing:
+            raise ValueError(f"Resume refused: {results} differs in {differing}")
+    rows = load_rows(results)
+    ids = [row["trial_id"] for row in rows]
+    if len(ids) != len(set(ids)):
+        raise ValueError(f"Resume refused: {results} has duplicate trial ids")
+    by_case = {profile["case_id"]: profile for profile in profiles}
+    reused = []
+    for row in rows:
+        if row["trial_id"] not in planned or is_contaminated(row):
+            continue
+        request = request_for(by_case[row["case_id"]], row["trial_id"], args.weeks)
+        if row["seed"] != args.seed + row["repeat"] or row["request"] != request.model_dump(
+            mode="json"
+        ):
+            raise ValueError(f"Resume refused: {row['trial_id']} had another request or seed")
+        reused.append(row)
+    reused_ids = {row["trial_id"] for row in reused}
+    old_code = (source_manifest or {}).get("code_sha256", {})
+    return reused, {
+        "source": str(results),
+        "source_fingerprint": (source_manifest or {}).get("fingerprint"),
+        "reused": sorted(reused_ids),
+        "rerun": sorted(set(planned) - reused_ids),
+        "contaminated_in_source": sorted(
+            row["trial_id"] for row in rows if row["trial_id"] in planned and is_contaminated(row)
+        ),
+        "source_rows_outside_this_run": sum(row["trial_id"] not in planned for row in rows),
+        # A merged results file has no raw/ beside it; its records are still complete.
+        "raw_logs_not_copied": sorted(
+            row["raw_path"] for row in reused if not (results.parent / row["raw_path"]).exists()
+        ),
+        "code_changed_since_source": sorted(
+            path
+            for path in set(old_code) | set(manifest["code_sha256"])
+            if old_code.get(path) != manifest["code_sha256"].get(path)
+        )
+        if source_manifest
+        else None,
+    }
+
+
+def seed_results(results_path, reused, source_dir, outdir):
+    """Copy the reused records' raw logs, then write the records in one atomic step."""
+
+    for row in reused:
+        if (source_dir / row["raw_path"]).exists():
+            shutil.copy2(source_dir / row["raw_path"], outdir / row["raw_path"])
+    temporary = results_path.with_suffix(".seeding")
+    temporary.write_text(
+        "".join(
+            json.dumps(row, ensure_ascii=False, allow_nan=False, default=str) + "\n"
+            for row in reused
+        ),
+        encoding="utf-8",
+    )
+    temporary.replace(results_path)
+
+
+def measured_client(args, raw_path, repeat):
+    options = {
+        "base_url": args.base_url,
+        "timeout": args.timeout,
+        "raw_path": raw_path,
+        "seed": args.seed + repeat,
+        "temperature": args.temperature,
+        "num_ctx": args.num_ctx,
+        "num_predict": args.num_predict,
+        "num_thread": args.num_thread,
+    }
+    if args.provider == "anthropic":
+        return MeasuredAnthropic(
+            api_key=anthropic_api_key(),
+            version=args.anthropic_version,
+            effort=args.anthropic_effort,
+            **options,
+        )
+    return MeasuredOllama(**options)
+
+
+async def trial(args, profile, repeat, arm, outdir):
+    trial_id = f"{profile['case_id']}-r{repeat}-{arm}"
+    attempt = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
+    raw_relative = f"raw/{trial_id}-{attempt}.jsonl"
+    raw_path = outdir / raw_relative
+    request = request_for(profile, trial_id, args.weeks)
+    client = measured_client(args, raw_path, repeat)
+    dependencies = runtime(
+        client,
+        model=args.model,
+        deterministic=arm == "deterministic",
+        strict=arm == "workflow_no_repair",
+    )
+    result = {
+        "trial_id": trial_id,
+        "case_id": profile["case_id"],
+        "group": profile["group"],
+        "repeat": repeat,
+        "arm": arm,
+        "seed": args.seed + repeat,
+        "started_at": datetime.now(UTC).isoformat(),
+        "raw_path": raw_relative,
+        "request": request.model_dump(mode="json"),
+        "plan": None,
+        "errors": [],
+    }
+    append_jsonl(raw_path, {"event": "trial_start", **result})
+    started = time.perf_counter()
+    try:
+        if arm in SINGLE_CALL_ARMS:
+            result["plan"] = await single_agent(client, request, args.model)
+            result["generation_status"] = "completed"
+        elif arm == "single_call_repair":
+            response, dependencies, single_plan, errors = await single_call_repair(
+                client, request, args.model
+            )
+            result["single_call_plan"] = (
+                single_plan.model_dump(mode="json") if single_plan else None
+            )
+            result["plan"] = response.plan.model_dump(mode="json") if response.plan else None
+            result["errors"] = [
+                *errors,
+                *(error.model_dump(mode="json") for error in response.errors),
+            ]
+            result["generation_status"] = response.status
+        else:
+            service = WorkoutPlannerService(
+                graph=build_workout_graph(), runtime_dependencies=dependencies
+            )
+            response = await service.generate_plan(request)
+            result["plan"] = response.plan.model_dump(mode="json") if response.plan else None
+            result["errors"] = [error.model_dump(mode="json") for error in response.errors]
+            result["generation_status"] = response.status
+    except Exception as exc:
+        result["generation_status"] = "failed"
+        result["errors"].append({"message": f"{type(exc).__name__}: {exc}"})
+    finally:
+        result["latency_seconds"] = time.perf_counter() - started
+        await client.aclose()
+    result["calls"] = client.calls
+    result["inference"] = client.summary()
+    # The provider's own error answer for every refused call, next to the role errors.
+    result["errors"].extend(
+        {
+            "agent": call["stage"],
+            "message": call["error"],
+            "http_status": call["http_status"],
+            "api_error": call["api_error"],
+        }
+        for call in client.calls
+        if "api_error" in call
+    )
+    if client.fatal_error is not None:
+        # Not a result of the arm: the run stops here and --resume reruns this trial.
+        result["generation_status"] = ABORTED
+        result["api_error"] = {"http_status": client.fatal_error.status, **client.fatal_error.error}
+    events = dependencies["session_log_repository"].events
+    result["events"] = events
+    result["llm_skipped_stages"] = sum(event["event"] == "llm_skipped" for event in events)
+    result["llm_failure_events"] = sum(event["event"] == "llm_failure" for event in events)
+    # These events cover missing/failed LLM responses. Valid but unhelpful responses
+    # may also trigger deterministic repairs; do not mislabel this as an exact total.
+    result["fallback_trigger_lower_bound"] = (
+        result["llm_skipped_stages"] + result["llm_failure_events"]
+    )
+    result["metrics"] = evaluate_plan(result["plan"], request)
+    append_jsonl(raw_path, {"event": "trial_complete", **result})
+    return result
+
+
+async def run(args):
+    outdir = Path(args.output).resolve()
+    outdir.mkdir(parents=True, exist_ok=True)
+    (outdir / "raw").mkdir(exist_ok=True)
+    wanted = set(args.profiles.split(",")) if args.profiles else {p["case_id"] for p in PROFILES}
+    profiles = [p for p in PROFILES if p["case_id"] in wanted]
+    if wanted != {p["case_id"] for p in profiles}:
+        raise ValueError(f"Unknown case IDs: {wanted - {p['case_id'] for p in profiles}}")
+    if args.arms:
+        arms = args.arms.split(",")
+        if unknown := set(arms) - set(ARMS):
+            raise ValueError(f"Unknown arms: {sorted(unknown)}; choose from {ARMS}")
+    else:
+        arms = ["deterministic"] if args.mode == "sanity" else ["multi_agent", "single_agent"]
+    config = {key: value for key, value in vars(args).items() if key not in {"output", "resume"}}
+    manifest = {
+        "protocol_version": "1.1",
+        "configuration": config,
+        "profiles": profiles,
+        "code_sha256": code_fingerprint(),
+        "corpus_sha256": fingerprint({"exercises": CATALOG, "medical": MEDICAL_CONSTRAINTS}),
+        "arms": arms,
+    }
+    signature = fingerprint(manifest)
+    planned = {
+        f"{profile['case_id']}-r{repeat}-{arm}"
+        for profile in profiles
+        for repeat in range(1, args.repeats + 1)
+        for arm in arms
+    }
+    resume = getattr(args, "resume", None)
+    reused, resume_info = [], None
+    if resume:
+        reused, resume_info = resume_plan(args, resume, planned, profiles, manifest)
+    manifest_path = outdir / "manifest.json"
+    if manifest_path.exists():
+        previous = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if previous["fingerprint"] != signature:
+            raise ValueError(
+                "Resume refused: code, profiles or configuration changed. Use new output."
+            )
+    else:
+        metadata = {
+            "created_at": datetime.now(UTC).isoformat(),
+            "python": platform.python_version(),
+            "platform": platform.platform(),
+            "packages": {pkg: version(pkg) for pkg in ["langgraph", "pydantic", "httpx"]},
+        }
+        uses_model = any(arm != "deterministic" for arm in arms)
+        if uses_model and args.provider == "anthropic":
+            # The key stays in request headers only; it is never written to the manifest.
+            headers = anthropic_headers(anthropic_api_key(), args.anthropic_version)
+            async with httpx.AsyncClient(timeout=30, headers=headers) as http:
+                response = await http.get(f"{args.base_url.rstrip('/')}/v1/models/{args.model}")
+                if response.status_code == 404:
+                    raise ValueError(f"Requested model {args.model!r} not found")
+                raise_for_api_status(response)
+                metadata["anthropic_model"] = response.json()
+                metadata["anthropic_messages_url"] = (
+                    args.base_url.rstrip("/") + ANTHROPIC_MESSAGES_PATH
+                )
+                # --temperature is recorded in configuration but never sent to this API.
+                metadata["temperature_settable"] = False
+                metadata["anthropic_request_options"] = {
+                    "thinking": {"type": "adaptive"},
+                    "output_config": {"effort": args.anthropic_effort},
+                    "max_tokens": args.num_predict,
+                }
+        elif uses_model:
+            async with httpx.AsyncClient(timeout=30) as http:
+                response = await http.get(args.base_url.rstrip("/") + "/api/tags")
+                raise_for_api_status(response)
+                metadata["ollama_tags"] = response.json()
+                names = [row["name"] for row in response.json().get("models", [])]
+                if args.model not in names:
+                    raise ValueError(
+                        f"Requested model {args.model!r} not found; available: {names}"
+                    )
+                response = await http.get(args.base_url.rstrip("/") + "/api/version")
+                if response.is_success:
+                    metadata["ollama_version"] = response.json()
+        manifest_path.write_text(
+            json.dumps(
+                {
+                    **manifest,
+                    "fingerprint": signature,
+                    "environment": metadata,
+                    **({"resume": resume_info} if resume else {}),
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+        (outdir / "corpus.json").write_text(
+            json.dumps(
+                {"exercise_catalog": CATALOG, "medical_knowledge": MEDICAL_CONSTRAINTS}, indent=2
+            ),
+            encoding="utf-8",
+        )
+    results_path = outdir / "results.jsonl"
+    if resume and not results_path.exists():
+        seed_results(results_path, reused, Path(resume_info["source"]).parent, outdir)
+    results = []
+    if results_path.exists():
+        # A killed write is detectable: never silently discard a malformed checkpoint.
+        results = load_rows(results_path)
+    if contaminated := [row["trial_id"] for row in results if is_contaminated(row)]:
+        raise ValueError(
+            f"Resume refused: {len(contaminated)} trials in {results_path} got provider API "
+            f"errors; rerun them with --resume {outdir} --output <new directory>"
+        )
+    done = {row["trial_id"] for row in results}
+    jobs = [(profile, repeat) for profile in profiles for repeat in range(1, args.repeats + 1)]
+    rng = random.Random(args.seed)
+    rng.shuffle(jobs)
+    for index, (profile, repeat) in enumerate(jobs):
+        ordered_arms = list(arms)
+        rng.shuffle(ordered_arms)
+        for arm in ordered_arms:
+            trial_id = f"{profile['case_id']}-r{repeat}-{arm}"
+            if trial_id in done:
+                continue
+            print(f"[{index + 1}/{len(jobs)}] Starting {trial_id}", flush=True)
+            result = await trial(args, profile, repeat, arm, outdir)
+            append_jsonl(results_path, result)
+            results.append(result)
+            write_report(outdir, results, expected=len(jobs) * len(arms))
+            if result["generation_status"] == ABORTED:
+                error = result["api_error"]
+                raise RunAbortedError(
+                    f"{trial_id} got HTTP {error['http_status']} {error.get('type')}: "
+                    f"{error.get('message')}. {len(results)} trials are in {results_path}; "
+                    f"no further trials were started. Continue later with "
+                    f"--resume {outdir} --output <new directory>."
+                )
+            print(
+                f"Completed {trial_id}: {result['generation_status']}; "
+                f"checks={result['metrics']['passed_checks']}/9; "
+                f"calls={result['inference']['http_calls']}; "
+                f"seconds={result['latency_seconds']:.1f}",
+                flush=True,
+            )
+    write_report(outdir, results, expected=len(jobs) * len(arms))
+    print(f"Results: {outdir}", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--mode", choices=["sanity", "llm"], default="sanity")
+    parser.add_argument("--arms", help=f"Comma-separated arms overriding --mode: {','.join(ARMS)}")
+    parser.add_argument(
+        "--provider",
+        choices=["ollama", "anthropic"],
+        default=os.environ.get("LLM_PROVIDER", "ollama"),
+        help="Default: env LLM_PROVIDER, else ollama. anthropic reads env ANTHROPIC_API_KEY.",
+    )
+    parser.add_argument(
+        "--anthropic-version", default=os.environ.get("ANTHROPIC_VERSION", ANTHROPIC_VERSION)
+    )
+    parser.add_argument(
+        "--anthropic-effort", default=os.environ.get("ANTHROPIC_EFFORT", ANTHROPIC_EFFORT)
+    )
+    parser.add_argument("--output", required=True)
+    parser.add_argument(
+        "--resume",
+        help="Earlier output directory or results.jsonl: reuse its trials without provider API "
+        "errors, rerun the rest into --output (a new directory)",
+    )
+    parser.add_argument("--base-url", help="Default: 127.0.0.1:11434 (ollama) or the Anthropic API")
+    parser.add_argument(
+        "--model", help="Default: qwen2.5:0.5b (ollama) or env ANTHROPIC_MODEL (anthropic)"
+    )
+    parser.add_argument("--profiles", help="Comma-separated predefined IDs, e.g. N01,S03")
+    parser.add_argument("--repeats", type=int, default=3)
+    parser.add_argument("--weeks", type=int, choices=range(1, 25), help="Pilot override; report it")
+    parser.add_argument("--seed", type=int, default=20261008)
+    parser.add_argument("--temperature", type=float, default=0.2)
+    parser.add_argument("--timeout", type=float, default=600)
+    parser.add_argument("--num-ctx", type=int, default=32768)
+    parser.add_argument("--num-predict", type=int, default=12288)
+    parser.add_argument("--num-thread", type=int, default=8)
+    args = parser.parse_args()
+    args.base_url = args.base_url or DEFAULT_BASE_URLS[args.provider]
+    if args.model is None:
+        args.model = (
+            os.environ.get("ANTHROPIC_MODEL", ANTHROPIC_MODEL)
+            if args.provider == "anthropic"
+            else "qwen2.5:0.5b"
+        )
+    if args.repeats < 1 or args.num_ctx < 1024 or args.num_predict < 1 or args.num_thread < 1:
+        parser.error("repeats, num-predict and num-thread must be positive; num-ctx at least 1024")
+    try:
+        asyncio.run(run(args))
+    except RunAbortedError as exc:
+        print(f"ABORTED on a provider API error: {exc}", file=sys.stderr, flush=True)
+        sys.exit(3)
+
+
+if __name__ == "__main__":
+    main()

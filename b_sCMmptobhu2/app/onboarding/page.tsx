@@ -3,7 +3,7 @@
 import { useMemo, useState } from "react"
 import { useRouter } from "next/navigation"
 
-import type { GeneratePlanRequest } from "@/lib/api"
+import { EQUIPMENT_OPTIONS, type GeneratePlanRequest } from "@/lib/api"
 import { useAppStore } from "@/lib/store"
 
 import { Button } from "@/components/ui/button"
@@ -41,16 +41,6 @@ const GOAL_OPTIONS = [
 const FITNESS_LEVEL_OPTIONS: FitnessLevel[] = ["beginner", "intermediate", "advanced"]
 const TRAINING_DAYS_OPTIONS = [2, 3, 4, 5]
 const SESSION_DURATION_OPTIONS = [30, 45, 60, 90]
-const EQUIPMENT_OPTIONS = [
-  "Barbell",
-  "Dumbbells",
-  "Rack",
-  "Cables",
-  "Resistance bands",
-  "Bodyweight only",
-  "Kettlebell",
-  "Machines",
-]
 
 export default function OnboardingPage() {
   const router = useRouter()
@@ -144,7 +134,7 @@ export default function OnboardingPage() {
             Build your personalized workout profile
           </h1>
           <p className="mt-2 max-w-2xl text-sm text-muted-foreground">
-            Answer a few focused questions. The 8-agent pipeline will use this profile to generate a safe and tailored plan.
+            Answer a few focused questions. The eight-stage workflow uses your profile to select exercises, build a schedule and report the results of automated risk checks.
           </p>
         </div>
 
@@ -264,6 +254,7 @@ export default function OnboardingPage() {
           {step === 4 && (
             <div className="space-y-4">
               <p className="text-sm font-medium">Select available equipment</p>
+              <p className="text-sm text-muted-foreground">Select each item you can use, including a bench or mat when available.</p>
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 {EQUIPMENT_OPTIONS.map((item) => {
                   const checked = form.available_equipment.includes(item)
@@ -292,7 +283,7 @@ export default function OnboardingPage() {
             <div className="space-y-5 border border-primary/40 bg-primary/10 p-5">
               <p className="text-xs uppercase tracking-[0.2em] text-primary">Health &amp; Safety</p>
               <p className="text-sm text-muted-foreground">
-                This information is used to keep you safe. Every exercise will be checked against these.
+                These details inform exercise filtering and risk checks. Conditions the system cannot resolve require review; the generated plan is not a clinical assessment.
               </p>
 
               <FormTextInput

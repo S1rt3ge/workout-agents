@@ -1,5 +1,6 @@
 param(
     [switch]$Rebuild,
+    [switch]$SkipSeed,
     [int]$HealthTimeoutSeconds = 180
 )
 
@@ -38,6 +39,19 @@ if (-not $healthy) {
     Write-Host "Backend did not become healthy in time. Recent backend logs:" -ForegroundColor Yellow
     docker compose logs backend --tail 100
     throw "backend health check failed"
+}
+
+if (-not $SkipSeed) {
+    Write-Host "Seeding exercise and medical constraint knowledge bases..."
+    docker compose exec -T backend python scripts/seed_exercises.py
+    if ($LASTEXITCODE -ne 0) {
+        throw "exercise seed failed"
+    }
+
+    docker compose exec -T backend python scripts/seed_medical_constraints.py
+    if ($LASTEXITCODE -ne 0) {
+        throw "medical constraint seed failed"
+    }
 }
 
 Write-Host ""

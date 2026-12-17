@@ -14,6 +14,7 @@ from workout_agent.db.repositories import (
     UserRepository,
     WorkoutPlanRepository,
 )
+from workout_agent.services.anthropic_client import AnthropicClient, anthropic_api_key
 from workout_agent.services.ollama_client import OllamaClient
 from workout_agent.services.planner_service import WorkoutPlannerService
 from workout_agent.services.workout_graph import build_workout_graph
@@ -36,10 +37,20 @@ class AppRuntime:
         self.mongo = MongoConnection(
             uri=self.settings.mongodb_uri, db_name=self.settings.mongodb_db_name
         )
-        self.ollama_client = OllamaClient(
-            base_url=self.settings.ollama_base_url,
-            timeout_seconds=self.settings.ollama_timeout_seconds,
-        )
+        if self.settings.llm_provider == "anthropic":
+            self.ollama_client = AnthropicClient(
+                base_url=self.settings.anthropic_base_url,
+                timeout_seconds=self.settings.ollama_timeout_seconds,
+                api_key=anthropic_api_key(),
+                version=self.settings.anthropic_version,
+                max_tokens=self.settings.anthropic_max_tokens,
+                effort=self.settings.anthropic_effort,
+            )
+        else:
+            self.ollama_client = OllamaClient(
+                base_url=self.settings.ollama_base_url,
+                timeout_seconds=self.settings.ollama_timeout_seconds,
+            )
 
         self.exercise_repository = ExerciseRepository(
             self.mongo.collection("exercises"),

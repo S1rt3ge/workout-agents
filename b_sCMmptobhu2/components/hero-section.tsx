@@ -20,14 +20,14 @@ export function HeroSection() {
           <div className="inline-flex items-center gap-2 rounded-full border border-border bg-secondary/50 px-4 py-1.5 backdrop-blur-sm">
             <span className="h-1.5 w-1.5 rounded-full bg-primary animate-pulse" />
             <span className="text-xs font-medium tracking-wider text-muted-foreground uppercase">
-              Multi-Agent System
+              Workout planning research prototype
             </span>
           </div>
 
           <h1 className="font-heading max-w-4xl text-5xl font-bold leading-[1.05] tracking-tight text-foreground sm:text-7xl lg:text-[96px] text-balance">
-            Training that
+            A training plan
             <br />
-            <span className="text-primary">knows you.</span>
+            <span className="text-primary">you can review.</span>
           </h1>
 
           <motion.p
@@ -36,7 +36,7 @@ export function HeroSection() {
             transition={{ duration: 1, delay: 0.3 }}
             className="max-w-lg text-lg leading-relaxed text-muted-foreground sm:text-xl"
           >
-            8 AI agents. Zero generic plans. Total safety.
+            Eight stages turn your goals, equipment and reported constraints into a workout schedule with explanations and risk findings.
           </motion.p>
         </motion.div>
 
@@ -55,7 +55,7 @@ export function HeroSection() {
           </Link>
 
           <span className="text-xs text-muted-foreground/60">
-            No credit card required
+            Review the plan and its limitations before use
           </span>
         </motion.div>
       </div>

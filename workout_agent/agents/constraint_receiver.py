@@ -8,6 +8,7 @@ from workout_agent.agents.common import (
     call_structured_llm,
     log_agent_event,
     normalize_free_text,
+    strict_llm,
     unique_preserve_order,
 )
 from workout_agent.agents.prompts import CONSTRAINT_RECEIVER_PROMPT
@@ -135,6 +136,8 @@ def _merge_constraint_lists(
 def _build_lookup_terms(
     constraints: ConstraintProfile,
     output: ConstraintNormalizationOutput | None,
+    *,
+    expand: bool = True,
 ) -> list[str]:
     source_terms = _raw_constraint_terms(constraints)
     llm_terms: list[str] = []
@@ -148,7 +151,7 @@ def _build_lookup_terms(
 
     normalized_terms = [normalize_free_text(value) for value in [*source_terms, *llm_terms]]
     deduplicated = unique_preserve_order([term for term in normalized_terms if term])
-    return _expand_lookup_terms(deduplicated)
+    return _expand_lookup_terms(deduplicated) if expand else deduplicated
 
 
 def _to_medical_constraints(records: list[dict]) -> list[MedicalConstraint]:
@@ -225,26 +228,30 @@ async def run(state: AgentState) -> AgentState:
         )
 
     normalized_constraints = _merge_constraint_lists(constraints, normalization_output)
-    lookup_terms = _build_lookup_terms(normalized_constraints, normalization_output)
+    lookup_terms = _build_lookup_terms(
+        normalized_constraints, normalization_output, expand=not strict_llm(state)
+    )
 
     repository = state["runtime"]["medical_constraint_repository"]
     matched_records = await repository.find_by_aliases_or_names(lookup_terms)
     resolved_constraints = _to_medical_constraints(matched_records)
 
-    resolved_ids = {constraint.condition_id for constraint in resolved_constraints}
     resolved_terms = {
         normalize_free_text(term)
-        for constraint in resolved_constraints
+        for record in matched_records
         for term in [
-            constraint.condition_id,
-            constraint.canonical_name,
-            *constraint.aliases,
+            record["condition_id"],
+            record["canonical_name"],
+            *record.get("aliases", []),
         ]
+        if normalize_free_text(term)
     }
+    # Extra lookup aliases are search aids, not additional user-reported conditions.
+    # Keep unmatched original text, including text our lookup normalizer cannot handle.
     unresolved_terms = [
         term
-        for term in lookup_terms
-        if term not in resolved_terms and term not in resolved_ids
+        for term in raw_terms
+        if not normalize_free_text(term) or normalize_free_text(term) not in resolved_terms
     ]
 
     state["constraints"] = normalized_constraints.model_copy(
@@ -268,8 +275,8 @@ async def run(state: AgentState) -> AgentState:
     risk_flags = list(normalization_output.unresolved_flags) if normalization_output else []
     if unresolved_terms:
         warning = (
-            "Some reported conditions were not found in the medical knowledge base and were "
-            "handled conservatively pending manual caution review."
+            "Some reported constraints were not matched directly in the medical knowledge base. "
+            "Manual review is required before using this plan."
         )
         state["plan_context"]["constraint_resolution_warning"] = warning
         state["plan_context"]["unresolved_constraints"] = unresolved_terms
@@ -285,7 +292,7 @@ async def run(state: AgentState) -> AgentState:
             "No reported constraints were resolved from the medical knowledge base. "
             "The plan should be treated with manual caution review."
         )
-        state["plan_context"]["unresolved_constraints"] = lookup_terms
+        state["plan_context"]["unresolved_constraints"] = raw_terms
         state["plan_context"]["risk_flags"] = unique_preserve_order(
             state["plan_context"].get("risk_flags", [])
             + ["manual_caution_required_for_unresolved_constraints"]

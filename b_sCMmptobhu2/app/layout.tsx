@@ -14,8 +14,8 @@ const spaceGrotesk = Space_Grotesk({
 })
 
 export const metadata: Metadata = {
-  title: 'WorkoutAgent — AI-Powered Training That Knows You',
-  description: '8 AI agents. Zero generic plans. Total safety. WorkoutAgent builds personalized workout plans powered by a multi-agent system.',
+  title: 'WorkoutAgent — Workout Planning Research Prototype',
+  description: 'Create a workout plan from your goals, available equipment and reported constraints through an eight-stage workflow. Review the schedule, duration estimates and automated risk findings.',
 }
 
 export default function RootLayout({

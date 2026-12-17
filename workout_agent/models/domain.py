@@ -139,6 +139,8 @@ class DayPlan(BaseModel):
     focus: str
     recovery_hours_after_day: int = Field(ge=12, le=96)
     exercises: list[ExercisePrescription] = Field(default_factory=list)
+    estimated_duration_minutes: float | None = Field(default=None, ge=0.0)
+    duration_estimate_note: str | None = None
 
     model_config = ConfigDict(extra="forbid")
 
@@ -153,7 +155,12 @@ class WeekPlan(BaseModel):
 
 
 class ProgressionTarget(BaseModel):
-    """Progression intent for a given week."""
+    """Applied weekly prescription summary.
+
+    volume_multiplier is the scheduled set-count ratio to week 1, not tonnage.
+    rep_adjustment applies to repetition-based prescriptions, not timed bouts.
+    An absent load_adjustment_kg means no external load increment is prescribed.
+    """
 
     week_number: int = Field(ge=1)
     volume_multiplier: float = Field(gt=0.0, le=2.0)

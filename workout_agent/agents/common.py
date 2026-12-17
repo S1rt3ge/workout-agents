@@ -12,6 +12,16 @@ from workout_agent.core.state import AgentState, append_error
 _ModelT = TypeVar("_ModelT", bound=BaseModel)
 
 
+class ModelAnswerError(RuntimeError):
+    """Strict mode: a role has no usable model answer, so the attempt fails."""
+
+
+def strict_llm(state: AgentState) -> bool:
+    """Roles use only model answers: no deterministic fallback, repair or risk retry."""
+
+    return bool(getattr(state["runtime"]["settings"], "strict_llm", False))
+
+
 def unique_preserve_order(values: list[str]) -> list[str]:
     """Return de-duplicated list preserving first appearance order."""
 
@@ -41,6 +51,8 @@ def resolve_model(state: AgentState) -> str:
     """Resolve Ollama model for current request mode."""
 
     settings = state["runtime"]["settings"]
+    if getattr(settings, "llm_provider", "ollama") == "anthropic":
+        return settings.anthropic_model
     return settings.ollama_eval_model if state["use_eval_model"] else settings.ollama_dev_model
 
 
@@ -118,4 +130,6 @@ async def call_structured_llm(
             event="llm_failure",
             payload={"error": str(exc), "model": model},
         )
+        if strict_llm(state):
+            raise ModelAnswerError(f"{agent}: {exc}") from exc
         return None

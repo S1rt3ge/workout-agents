@@ -1,0 +1,26 @@
+{
+  "id": "msg_fixture_0001",
+  "type": "message",
+  "role": "assistant",
+  "model": "claude-sonnet-5-5",
+  "content": [
+    {
+      "type": "thinking",
+      "thinking": "The user wants intake normalization as JSON. {\"not\": \"the answer\"}",
+      "signature": "fixture-signature"
+    },
+    {
+      "type": "text",
+      "text": "{\"normalized_goals\": [\"general fitness\"], \"primary_goal\": \"general fitness\", \"training_style\": \"balanced\", \"focus_areas\": [\"full body\"], \"intake_notes\": null}"
+    }
+  ],
+  "stop_reason": "end_turn",
+  "stop_sequence": null,
+  "usage": {
+    "input_tokens": 812,
+    "output_tokens": 296,
+    "output_tokens_details": {
+      "thinking_tokens": 241
+    }
+  }
+}

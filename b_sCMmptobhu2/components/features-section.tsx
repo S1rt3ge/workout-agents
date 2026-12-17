@@ -1,21 +1,21 @@
 "use client"
 
-import { motion } from "framer-motion"
+import { motion, type Variants } from "framer-motion"
 import { Shield, Brain, TrendingUp, Zap, Activity, Target } from "lucide-react"
 
 const agentNodes = [
-  { label: "Intake", x: 10, y: 50 },
-  { label: "Assessment", x: 25, y: 25 },
-  { label: "Safety", x: 40, y: 55 },
-  { label: "Split", x: 55, y: 30 },
-  { label: "Strength", x: 65, y: 60 },
-  { label: "Cardio", x: 75, y: 25 },
-  { label: "Recovery", x: 85, y: 50 },
-  { label: "Output", x: 95, y: 40 },
+  { label: "Profile", x: 8, y: 50 },
+  { label: "Constraints", x: 21, y: 25 },
+  { label: "Exercises", x: 34, y: 50 },
+  { label: "Schedule", x: 47, y: 25 },
+  { label: "Progression", x: 60, y: 50 },
+  { label: "Risk", x: 73, y: 25 },
+  { label: "Explanation", x: 86, y: 50 },
+  { label: "Export", x: 99, y: 25 },
 ]
 
 const connections = [
-  [0, 1], [0, 2], [1, 3], [2, 3], [3, 4], [3, 5], [4, 6], [5, 6], [6, 7],
+  [0, 1], [1, 2], [2, 3], [3, 4], [4, 5], [5, 6], [6, 7],
 ]
 
 function PipelineAnimation() {
@@ -119,7 +119,7 @@ const containerVariants = {
   },
 }
 
-const cardVariants = {
+const cardVariants: Variants = {
   hidden: { opacity: 0, y: 40 },
   visible: {
     opacity: 1,
@@ -143,7 +143,7 @@ export function FeaturesSection() {
             How it works
           </p>
           <h2 className="font-heading text-4xl font-bold tracking-tight text-foreground sm:text-5xl text-balance">
-            Intelligence at every step
+            A plan with visible reasoning
           </h2>
         </motion.div>
 
@@ -154,7 +154,7 @@ export function FeaturesSection() {
           viewport={{ once: true, margin: "-100px" }}
           className="grid grid-cols-1 gap-4 lg:grid-cols-3 lg:grid-rows-2"
         >
-          {/* Large card — Safety Gate pipeline */}
+          {/* Large card — sequential planning workflow */}
           <motion.div
             variants={cardVariants}
             className="group relative col-span-1 row-span-2 overflow-hidden rounded-2xl border border-border bg-card p-8 transition-all duration-500 hover:border-primary/30 hover:shadow-[0_0_60px_rgba(0,196,140,0.06)] lg:col-span-2"
@@ -165,10 +165,10 @@ export function FeaturesSection() {
                 <Shield className="h-5 w-5 text-primary" />
               </div>
               <h3 className="font-heading mb-2 text-2xl font-bold text-foreground">
-                Safety Gate Pipeline
+                Planning and Risk Review
               </h3>
               <p className="mb-8 max-w-md leading-relaxed text-muted-foreground">
-                Every plan passes through our multi-agent safety pipeline. 8 specialized agents validate, refine, and protect your training.
+                Eight stages run in sequence. The risk assessment can send a plan back for exercise selection within a retry limit. Unresolved concerns remain visible for review.
               </p>
               <PipelineAnimation />
             </div>
@@ -188,10 +188,10 @@ export function FeaturesSection() {
                 8 Specialized Agents
               </h3>
               <p className="leading-relaxed text-muted-foreground">
-                Each agent masters one domain — from injury prevention to progressive overload. They collaborate, not compromise.
+                Each stage has a defined task, from reading your profile to saving the plan. The workflow combines exercise-catalog rules with optional language-model assistance.
               </p>
               <div className="mt-6 flex flex-wrap gap-2">
-                {["Intake", "Safety", "Strength", "Cardio", "Recovery", "Nutrition", "Progression", "Output"].map(
+                {["Profile", "Constraints", "Exercises", "Schedule", "Progression", "Risk", "Explanation", "Export"].map(
                   (agent) => (
                     <span
                       key={agent}
@@ -219,25 +219,11 @@ export function FeaturesSection() {
                 Week-by-week Progression
               </h3>
               <p className="leading-relaxed text-muted-foreground">
-                Plans evolve with you. Volume, intensity, and recovery adapt based on real feedback — not static templates.
+                A predefined four-week cycle adjusts repetitions, effort and deloads in the schedule. Session feedback is stored for review and does not automatically update later plans.
               </p>
-              {/* Mini chart visual */}
-              <div className="mt-6 flex items-end gap-1.5">
-                {[30, 40, 35, 50, 55, 65, 60, 75, 80, 85, 78, 90].map((h, i) => (
-                  <motion.div
-                    key={i}
-                    initial={{ height: 0 }}
-                    whileInView={{ height: `${h}%` }}
-                    transition={{ delay: i * 0.05, duration: 0.5 }}
-                    viewport={{ once: true }}
-                    className="w-full max-w-3 rounded-sm bg-primary/20"
-                    style={{ minHeight: 4 }}
-                  >
-                    <div
-                      className="w-full rounded-sm bg-primary/60"
-                      style={{ height: "40%" }}
-                    />
-                  </motion.div>
+              <div className="mt-6 grid grid-cols-2 gap-2 text-xs">
+                {["Week 1: Base", "Week 2: Build", "Week 3: Build", "Week 4: Deload"].map((week) => (
+                  <span key={week} className="rounded-md border border-border bg-secondary/50 p-2 text-muted-foreground">{week}</span>
                 ))}
               </div>
             </div>
@@ -255,18 +241,18 @@ export function FeaturesSection() {
           {[
             {
               icon: Zap,
-              title: "Instant Generation",
-              desc: "Full plans in under 10 seconds. Multi-agent orchestration runs in parallel.",
+              title: "Visible Progress",
+              desc: "Follow each stage as it runs. Generation time depends on the model, hardware and any risk-review retries.",
             },
             {
               icon: Activity,
-              title: "Injury-Aware",
-              desc: "Safety agents flag contraindicated movements and suggest alternatives automatically.",
+              title: "Constraint Checks",
+              desc: "Reported conditions inform catalog filtering and automated checks. Review the findings and references before following the plan.",
             },
             {
               icon: Target,
-              title: "Goal-Specific",
-              desc: "Hypertrophy, strength, endurance, or rehab. Your goal shapes every variable.",
+              title: "Profile-Based Selection",
+              desc: "Goals, experience and available equipment guide exercise selection. Duration values are estimates, not measured session times.",
             },
           ].map((feature) => (
             <motion.div
