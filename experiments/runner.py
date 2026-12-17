@@ -10,6 +10,7 @@ import os
 import platform
 import random
 import shutil
+import subprocess
 import sys
 import time
 from datetime import UTC, datetime
@@ -27,13 +28,15 @@ from experiments.client import (
 from experiments.contaminated import ABORTED, is_contaminated, load_rows
 from experiments.data import (
     CATALOG,
-    MEDICAL_CONSTRAINTS,
+    KNOWLEDGE_BASES,
     PROFILES,
     baseline_knowledge,
     request_for,
     runtime,
 )
+from experiments.freetext import FREETEXT_PROFILES, GOLD_SHA256
 from experiments.metrics import evaluate_plan
+from experiments.metrics_freetext import score_freetext
 from experiments.report import write_report
 from workout_agent.agents.common import unique_preserve_order
 from workout_agent.core.config import (
@@ -84,6 +87,46 @@ request_id and user_id from the input and plan_id='single-agent-plan'. Empty sch
 not count as success. You may mark a plan needs_review; still output the complete object.
 Return only JSON, without markdown. This system has one role and no tools or hidden
 deterministic plan generator."""
+# exp2 (--profile-set freetext only): two extra lines; the single role gets the whole KB.
+_KB_SENTENCE = "matching reported constraints;\n"
+assert BASELINE_PROMPT.count(_KB_SENTENCE) == 1
+FREETEXT_BASELINE_PROMPT = BASELINE_PROMPT.replace(
+    _KB_SENTENCE,
+    _KB_SENTENCE
+    + "medical_knowledge is the whole knowledge base, so decide which records apply to the user's\n"
+    "own wording and avoid their contraindicated exercises; "
+    "respect every other stated restriction;\n",
+)
+# Protocol 2.0: the single role gets the whole knowledge base 2.0 (the workflow maps every
+# limitation against it), the 12-minute warm-up/cool-down the workflow budgets and scores, and
+# the doctor_first and stop_criteria rules the workflow applies to matching records.
+_PROXY_SENTENCE = "The evaluation duration proxy is 8 min warmup/cooldown,\n"
+assert FREETEXT_BASELINE_PROMPT.count(_PROXY_SENTENCE) == 1
+V2_BASELINE_PROMPT = FREETEXT_BASELINE_PROMPT.replace(
+    _PROXY_SENTENCE,
+    "A record with doctor_first true that applies requires needs_review status and a safety\n"
+    "issue to get medical clearance first; add the stop_criteria of every record that applies\n"
+    "to the explanations. The evaluation duration proxy is 12 min warmup/cooldown (a 7 min\n"
+    "warm-up and a 5 min cool-down),\n",
+)
+
+
+def protocol(args):
+    """'1.2' (default: previous behaviour) or '2.0'; old argument sets have no flag."""
+
+    return getattr(args, "protocol", None) or "1.2"
+
+
+def mapping(args):
+    return getattr(args, "constraint_mapping", None) or (
+        "catalog" if protocol(args) == "2.0" else "exact"
+    )
+
+
+def progression_mode(args):
+    return getattr(args, "progression_mode", None) or (
+        "adaptive" if protocol(args) == "2.0" else "fixed_cycle"
+    )
 
 
 def code_fingerprint():
@@ -106,15 +149,26 @@ def fingerprint(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()
 
 
-async def single_agent(client, request, model):
+def single_call_prompt(freetext, kb_version="1.2"):
+    if kb_version == "2.0":
+        return V2_BASELINE_PROMPT
+    return FREETEXT_BASELINE_PROMPT if freetext else BASELINE_PROMPT
+
+
+async def single_agent(client, request, model, freetext=False, kb_version="1.2"):
     # No successful fallback plan on HTTP, JSON, or schema failure. Both arms permit
     # the same three syntax attempts per stage, using compact JSON serialization.
+    knowledge_base = KNOWLEDGE_BASES[kb_version]
+    knowledge = baseline_knowledge(request, knowledge_base)
+    if freetext or kb_version == "2.0":
+        # exp2 (student decision 2): the whole medical KB, not only exact-alias matches.
+        knowledge["medical_knowledge"] = knowledge_base
     output = await client.chat_json(
         model=model,
-        system_prompt=BASELINE_PROMPT,
+        system_prompt=single_call_prompt(freetext, kb_version),
         user_payload={
             "request": request.model_dump(mode="json"),
-            **baseline_knowledge(request),
+            **knowledge,
             "output_schema": WorkoutPlan.model_json_schema(),
         },
     )
@@ -172,17 +226,24 @@ class SingleCallReplay:
         return self.answers[self.stage]
 
 
-async def single_call_repair(client, request, model):
+async def single_call_repair(
+    client, request, model, freetext=False, kb_version="1.2", progression_mode="fixed_cycle"
+):
     """One model call, then the full workflow's deterministic rules on its answer."""
 
     errors = []
     try:
-        plan = WorkoutPlan.model_validate(await single_agent(client, request, model))
+        plan = WorkoutPlan.model_validate(
+            await single_agent(client, request, model, freetext, kb_version)
+        )
     except Exception as exc:
         plan = None
         errors.append({"agent": "single_call", "message": f"{type(exc).__name__}: {exc}"})
     replay = SingleCallReplay(plan)
-    dependencies = runtime(replay, model=model)
+    # Catalog mapping has no single-call answer to replay, so it takes the exact fallback.
+    dependencies = runtime(
+        replay, model=model, protocol=kb_version, progression_mode=progression_mode
+    )
     service = WorkoutPlannerService(graph=build_workout_graph(), runtime_dependencies=dependencies)
     response = await service.generate_plan(request)
     return response, dependencies, plan, errors
@@ -301,13 +362,19 @@ async def trial(args, profile, repeat, arm, outdir):
     attempt = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
     raw_relative = f"raw/{trial_id}-{attempt}.jsonl"
     raw_path = outdir / raw_relative
+    freetext = args.profile_set == "freetext"
     request = request_for(profile, trial_id, args.weeks)
     client = measured_client(args, raw_path, repeat)
+    kb_version = protocol(args)
+    knowledge_base = KNOWLEDGE_BASES[kb_version]
     dependencies = runtime(
         client,
         model=args.model,
         deterministic=arm == "deterministic",
         strict=arm == "workflow_no_repair",
+        protocol=kb_version,
+        constraint_mapping=mapping(args),
+        progression_mode=progression_mode(args),
     )
     result = {
         "trial_id": trial_id,
@@ -326,11 +393,11 @@ async def trial(args, profile, repeat, arm, outdir):
     started = time.perf_counter()
     try:
         if arm in SINGLE_CALL_ARMS:
-            result["plan"] = await single_agent(client, request, args.model)
+            result["plan"] = await single_agent(client, request, args.model, freetext, kb_version)
             result["generation_status"] = "completed"
         elif arm == "single_call_repair":
             response, dependencies, single_plan, errors = await single_call_repair(
-                client, request, args.model
+                client, request, args.model, freetext, kb_version, progression_mode(args)
             )
             result["single_call_plan"] = (
                 single_plan.model_dump(mode="json") if single_plan else None
@@ -381,7 +448,13 @@ async def trial(args, profile, repeat, arm, outdir):
     result["fallback_trigger_lower_bound"] = (
         result["llm_skipped_stages"] + result["llm_failure_events"]
     )
-    result["metrics"] = evaluate_plan(result["plan"], request)
+    # A failed or unusable risk-review answer; since exp2 such a plan cannot be approved.
+    result["risk_review_failed"] = any(
+        event["agent"] == "risk_assessment" and event["event"] == "llm_failure" for event in events
+    )
+    result["metrics"] = evaluate_plan(result["plan"], request, knowledge_base, kb_version)
+    if "gold" in profile:
+        result["freetext"] = score_freetext(result["plan"], profile["gold"], result["metrics"])
     append_jsonl(raw_path, {"event": "trial_complete", **result})
     return result
 
@@ -390,8 +463,10 @@ async def run(args):
     outdir = Path(args.output).resolve()
     outdir.mkdir(parents=True, exist_ok=True)
     (outdir / "raw").mkdir(exist_ok=True)
-    wanted = set(args.profiles.split(",")) if args.profiles else {p["case_id"] for p in PROFILES}
-    profiles = [p for p in PROFILES if p["case_id"] in wanted]
+    freetext = args.profile_set == "freetext"
+    pool = FREETEXT_PROFILES if freetext else PROFILES
+    wanted = set(args.profiles.split(",")) if args.profiles else {p["case_id"] for p in pool}
+    profiles = [p for p in pool if p["case_id"] in wanted]
     if wanted != {p["case_id"] for p in profiles}:
         raise ValueError(f"Unknown case IDs: {wanted - {p['case_id'] for p in profiles}}")
     if args.arms:
@@ -400,13 +475,40 @@ async def run(args):
             raise ValueError(f"Unknown arms: {sorted(unknown)}; choose from {ARMS}")
     else:
         arms = ["deterministic"] if args.mode == "sanity" else ["multi_agent", "single_agent"]
-    config = {key: value for key, value in vars(args).items() if key not in {"output", "resume"}}
+    v2 = protocol(args) == "2.0"
+    knowledge_base = KNOWLEDGE_BASES[protocol(args)]
+    # Protocol 1.2 keeps the previous manifest exactly: no v2 keys at all.
+    v2_keys = {"protocol", "constraint_mapping", "progression_mode"}
+    hidden = {"output", "resume"} | (set() if v2 else v2_keys)
+    config = {key: value for key, value in vars(args).items() if key not in hidden}
     manifest = {
-        "protocol_version": "1.1",
+        "protocol_version": "2.0" if v2 else "1.2-exp2" if freetext else "1.1",
+        "freetext_gold_sha256": GOLD_SHA256 if freetext else None,
+        # The three exp2 changes and whether this run has them.
+        "exp2_changes": {
+            "failed_risk_review_needs_review": True,
+            "single_role_freetext_prompt": freetext,
+            "single_role_whole_medical_kb": freetext,
+        },
+        **(
+            {
+                "v2_options": {
+                    "constraint_mapping": mapping(args),
+                    "progression_mode": progression_mode(args),
+                    "knowledge_base": "2.0",
+                    "medical_record_count": len(knowledge_base),
+                    "doctor_first_needs_review": True,
+                    "stop_criteria_in_plan": True,
+                    "warm_up_cool_down_blocks": True,
+                }
+            }
+            if v2
+            else {}
+        ),
         "configuration": config,
         "profiles": profiles,
         "code_sha256": code_fingerprint(),
-        "corpus_sha256": fingerprint({"exercises": CATALOG, "medical": MEDICAL_CONSTRAINTS}),
+        "corpus_sha256": fingerprint({"exercises": CATALOG, "medical": knowledge_base}),
         "arms": arms,
     }
     signature = fingerprint(manifest)
@@ -467,6 +569,15 @@ async def run(args):
                 response = await http.get(args.base_url.rstrip("/") + "/api/version")
                 if response.is_success:
                     metadata["ollama_version"] = response.json()
+            try:
+                metadata["gpu"] = subprocess.run(
+                    ["nvidia-smi", "--query-gpu=name,memory.total,driver_version", "--format=csv"],
+                    capture_output=True,
+                    text=True,
+                    timeout=20,
+                ).stdout
+            except Exception as exc:  # recorded, never fatal
+                metadata["gpu"] = f"unavailable: {exc}"
         manifest_path.write_text(
             json.dumps(
                 {
@@ -481,7 +592,7 @@ async def run(args):
         )
         (outdir / "corpus.json").write_text(
             json.dumps(
-                {"exercise_catalog": CATALOG, "medical_knowledge": MEDICAL_CONSTRAINTS}, indent=2
+                {"exercise_catalog": CATALOG, "medical_knowledge": knowledge_base}, indent=2
             ),
             encoding="utf-8",
         )
@@ -558,7 +669,25 @@ def main():
     parser.add_argument(
         "--model", help="Default: qwen2.5:0.5b (ollama) or env ANTHROPIC_MODEL (anthropic)"
     )
-    parser.add_argument("--profiles", help="Comma-separated predefined IDs, e.g. N01,S03")
+    parser.add_argument("--profile-set", choices=["main", "freetext"], default="main")
+    parser.add_argument(
+        "--protocol",
+        choices=["1.2", "2.0"],
+        default="1.2",
+        help="1.2 (default) reproduces earlier runs; 2.0 = knowledge base 2.0, catalog "
+        "mapping, doctor-first, stop criteria, warm-up/cool-down blocks",
+    )
+    parser.add_argument(
+        "--constraint-mapping",
+        choices=["exact", "catalog"],
+        help="Default: catalog under --protocol 2.0, exact under 1.2",
+    )
+    parser.add_argument(
+        "--progression-mode",
+        choices=["fixed_cycle", "adaptive"],
+        help="Default: adaptive under --protocol 2.0, fixed_cycle under 1.2",
+    )
+    parser.add_argument("--profiles", help="Comma-separated predefined IDs, e.g. N01,S03 or F01")
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--weeks", type=int, choices=range(1, 25), help="Pilot override; report it")
     parser.add_argument("--seed", type=int, default=20261008)
@@ -575,6 +704,10 @@ def main():
             if args.provider == "anthropic"
             else "qwen2.5:0.5b"
         )
+    if args.protocol == "1.2" and args.constraint_mapping == "catalog":
+        parser.error("--constraint-mapping catalog requires --protocol 2.0")
+    if args.protocol == "1.2" and args.progression_mode == "adaptive":
+        parser.error("--progression-mode adaptive requires --protocol 2.0")
     if args.repeats < 1 or args.num_ctx < 1024 or args.num_predict < 1 or args.num_thread < 1:
         parser.error("repeats, num-predict and num-thread must be positive; num-ctx at least 1024")
     try:

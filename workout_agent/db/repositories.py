@@ -206,6 +206,13 @@ class WorkoutPlanRepository:
 
         return await self._collection.find_one({"plan_id": plan_id}, {"_id": 0, "updated_at": 0})
 
+    async def latest_plan_for_user(self, user_id: str) -> dict[str, Any] | None:
+        """Fetch the user's most recently created plan, if any."""
+
+        return await self._collection.find_one(
+            {"user_id": user_id}, {"_id": 0, "updated_at": 0}, sort=[("created_at", -1)]
+        )
+
     async def list_plan_summaries_for_user(self, user_id: str) -> list[dict[str, Any]]:
         """List lightweight plan summaries for a given user."""
 
@@ -293,6 +300,10 @@ class SessionLogRepository:
         completed: bool,
         perceived_difficulty: int,
         notes: str | None,
+        rpe: float | None = None,
+        pain: bool = False,
+        painful_exercise_ids: list[str] | None = None,
+        skipped_exercise_ids: list[str] | None = None,
     ) -> str:
         """Persist user session feedback and return generated log identifier."""
 
@@ -307,7 +318,21 @@ class SessionLogRepository:
                 "completed": completed,
                 "perceived_difficulty": perceived_difficulty,
                 "notes": notes,
+                "rpe": rpe,
+                "pain": pain or bool(painful_exercise_ids),
+                "painful_exercise_ids": painful_exercise_ids or [],
+                "skipped_exercise_ids": skipped_exercise_ids or [],
                 "timestamp": datetime.now(UTC),
             }
         )
         return log_id
+
+    async def list_feedback(self, user_id: str) -> list[dict[str, Any]]:
+        """Return the user's stored session feedback in submission order."""
+
+        return [
+            doc
+            async for doc in self._collection.find(
+                {"event_type": "plan_feedback", "user_id": user_id}, {"_id": 0}
+            ).sort("timestamp", 1)
+        ]

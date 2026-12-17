@@ -9,9 +9,15 @@ from workout_agent.agents.common import (
     call_structured_llm,
     log_agent_event,
     normalize_free_text,
+    protocol_version,
     strict_llm,
 )
-from workout_agent.agents.planning_rules import annotate_duration, fit_day_to_budget
+from workout_agent.agents.planning_rules import (
+    COOL_DOWN_BLOCK,
+    WARM_UP_BLOCK,
+    annotate_duration,
+    fit_day_to_budget,
+)
 from workout_agent.agents.prompts import SCHEDULE_MAKER_PROMPT
 from workout_agent.core.state import AgentState, append_error
 from workout_agent.models.domain import (
@@ -944,6 +950,13 @@ async def run(state: AgentState) -> AgentState:
             message="Selected exercises could not fill every scheduled training session",
         )
         return state
+
+    if protocol_version(state) == "2.0":
+        # Explicit blocks; the budget fitting below counts their upper bounds.
+        for week in weekly_schedule:
+            for day in week.days:
+                day.warm_up = WARM_UP_BLOCK.model_copy()
+                day.cool_down = COOL_DOWN_BLOCK.model_copy()
 
     try:
         for week in weekly_schedule:

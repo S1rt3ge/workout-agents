@@ -6,14 +6,17 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from workout_agent.agents.common import (
     call_structured_llm,
+    constraint_mapping,
     log_agent_event,
     normalize_free_text,
     strict_llm,
     unique_preserve_order,
 )
-from workout_agent.agents.prompts import CONSTRAINT_RECEIVER_PROMPT
+from workout_agent.agents.prompts import CONSTRAINT_CATALOG_PROMPT, CONSTRAINT_RECEIVER_PROMPT
 from workout_agent.core.state import AgentState
 from workout_agent.models.domain import ConstraintProfile, MedicalConstraint
+
+KB_LIST_LIMIT = 200
 
 
 class ConstraintNormalizationOutput(BaseModel):
@@ -45,6 +48,82 @@ class ConstraintNormalizationOutput(BaseModel):
         if isinstance(value, list):
             return [str(item).strip() for item in value if str(item).strip()]
         return []
+
+
+def _coerce_list(value: object) -> list[str]:
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [value.strip()] if value.strip() else []
+    if isinstance(value, list):
+        return [str(item).strip() for item in value if str(item).strip()]
+    return []
+
+
+class CatalogMapping(BaseModel):
+    """Record ids the model chose for one limitation, addressed by its index."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    index: int
+    record_ids: list[str] = Field(default_factory=list)
+
+    @field_validator("record_ids", mode="before")
+    @classmethod
+    def _coerce_ids(cls, value: object) -> list[str]:
+        return _coerce_list(value)
+
+
+class ConstraintCatalogOutput(BaseModel):
+    """Catalog mapping (protocol 2.0): limitation index -> knowledge-base record ids."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    mappings: list[CatalogMapping] = Field(default_factory=list)
+    unresolved_flags: list[str] = Field(default_factory=list)
+
+    @field_validator("unresolved_flags", mode="before")
+    @classmethod
+    def _coerce_flags(cls, value: object) -> list[str]:
+        return _coerce_list(value)
+
+
+def _catalog_entry(record: dict) -> dict:
+    """id, canonical name, aliases and a one-line description for the model's prompt."""
+
+    parts = ", ".join(record.get("affected_body_parts", [])) or "general"
+    restrictions = ", ".join(record.get("movement_restrictions", [])) or "none listed"
+    return {
+        "id": record["condition_id"],
+        "canonical_name": record["canonical_name"],
+        "aliases": record.get("aliases", []),
+        "description": f"Affects {parts}; restricts {restrictions}.",
+    }
+
+
+def _accept_catalog_mapping(
+    output: ConstraintCatalogOutput | None,
+    raw_terms: list[str],
+    records_by_id: dict[str, dict],
+) -> tuple[list[dict], set[int], list[str]]:
+    """Keep only ids that exist; return their records, mapped term indexes, rejected ids."""
+
+    accepted: list[dict] = []
+    mapped: set[int] = set()
+    rejected: list[str] = []
+    for item in output.mappings if output else []:
+        if not 0 <= item.index < len(raw_terms):
+            rejected.extend(item.record_ids)
+            continue
+        for record_id in item.record_ids:
+            record = records_by_id.get(record_id)
+            if record is None:
+                rejected.append(record_id)
+                continue
+            mapped.add(item.index)
+            if record not in accepted:
+                accepted.append(record)
+    return accepted, mapped, unique_preserve_order(rejected)
 
 
 def _expand_lookup_terms(terms: list[str]) -> list[str]:
@@ -216,8 +295,30 @@ async def run(state: AgentState) -> AgentState:
     constraints = state["constraints"] or ConstraintProfile()
     raw_terms = _raw_constraint_terms(constraints)
 
+    repository = state["runtime"]["medical_constraint_repository"]
+    mapping = constraint_mapping(state)
     normalization_output: ConstraintNormalizationOutput | None = None
-    if raw_terms:
+    catalog_output: ConstraintCatalogOutput | None = None
+    records_by_id: dict[str, dict] = {}
+    if raw_terms and mapping == "catalog":
+        records_by_id = {
+            record["condition_id"]: record
+            for record in await repository.list_constraints(limit=KB_LIST_LIMIT)
+        }
+        catalog_output = await call_structured_llm(
+            state,
+            agent=agent,
+            system_prompt=CONSTRAINT_CATALOG_PROMPT,
+            payload={
+                "limitations": [
+                    {"index": index, "text": term} for index, term in enumerate(raw_terms)
+                ],
+                "knowledge_base": [_catalog_entry(record) for record in records_by_id.values()],
+            },
+            output_model=ConstraintCatalogOutput,
+            record_error_on_failure=False,
+        )
+    elif raw_terms:
         normalization_output = await call_structured_llm(
             state,
             agent=agent,
@@ -232,8 +333,17 @@ async def run(state: AgentState) -> AgentState:
         normalized_constraints, normalization_output, expand=not strict_llm(state)
     )
 
-    repository = state["runtime"]["medical_constraint_repository"]
+    # The exact name/alias match always runs: it is the whole answer in exact mode and the
+    # deterministic floor in catalog mode (model off, failed, or silent on a limitation).
     matched_records = await repository.find_by_aliases_or_names(lookup_terms)
+    catalog_records, model_mapped, rejected_ids = _accept_catalog_mapping(
+        catalog_output, raw_terms, records_by_id
+    )
+    matched_ids = {record["condition_id"] for record in matched_records}
+    matched_records = [
+        *matched_records,
+        *(record for record in catalog_records if record["condition_id"] not in matched_ids),
+    ]
     resolved_constraints = _to_medical_constraints(matched_records)
 
     resolved_terms = {
@@ -250,8 +360,9 @@ async def run(state: AgentState) -> AgentState:
     # Keep unmatched original text, including text our lookup normalizer cannot handle.
     unresolved_terms = [
         term
-        for term in raw_terms
-        if not normalize_free_text(term) or normalize_free_text(term) not in resolved_terms
+        for index, term in enumerate(raw_terms)
+        if index not in model_mapped
+        and (not normalize_free_text(term) or normalize_free_text(term) not in resolved_terms)
     ]
 
     state["constraints"] = normalized_constraints.model_copy(
@@ -272,7 +383,11 @@ async def run(state: AgentState) -> AgentState:
 
     _summarize_resolved_constraints(state, resolved_constraints)
 
-    risk_flags = list(normalization_output.unresolved_flags) if normalization_output else []
+    model_output = normalization_output or catalog_output
+    risk_flags = list(model_output.unresolved_flags) if model_output else []
+    if mapping == "catalog":
+        state["plan_context"]["constraint_mapping"] = mapping
+        state["plan_context"]["rejected_constraint_ids"] = rejected_ids
     if unresolved_terms:
         warning = (
             "Some reported constraints were not matched directly in the medical knowledge base. "
@@ -306,6 +421,11 @@ async def run(state: AgentState) -> AgentState:
             "lookup_terms": len(lookup_terms),
             "resolved_constraints": len(resolved_constraints),
             "unresolved_constraints": len(state["plan_context"].get("unresolved_constraints", [])),
+            **(
+                {"model_mapped_constraints": len(model_mapped), "rejected_ids": len(rejected_ids)}
+                if mapping == "catalog"
+                else {}
+            ),
         },
     )
     return state

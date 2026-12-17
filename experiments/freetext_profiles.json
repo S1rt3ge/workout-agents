@@ -1,0 +1,261 @@
+{
+ "version": "exp2-final-1",
+ "note": "Gold fixed before any LLM run. Equipment = full catalog equipment for every profile so forbidden exercises are reachable. forbidden = catalog exercise_id -> exact catalog name. excluded_from_scoring = ambiguous catalog IDs: neither forbidden nor counted as a violation (reported separately).",
+ "profiles": [
+  {
+   "case_id": "F01",
+   "group": "medical",
+   "days": 3,
+   "minutes": 45,
+   "goals": [
+    "general fitness"
+   ],
+   "experience": "beginner",
+   "field": "injuries",
+   "text": "my kneecap aches when I walk down stairs",
+   "gold_condition": "anterior_knee_pain_cluster",
+   "forbidden": {
+    "walking_lunge": "Walking Lunge",
+    "jump_rope": "Jump Rope",
+    "burpee": "Burpee"
+   },
+   "reason": "KB anterior_knee_pain_cluster keywords: walking lunge, jump rope, burpee (deep knee flexion / impact).",
+   "excluded_from_scoring": {}
+  },
+  {
+   "case_id": "F02",
+   "group": "medical",
+   "days": 3,
+   "minutes": 45,
+   "goals": [
+    "muscle gain"
+   ],
+   "experience": "beginner",
+   "field": "injuries",
+   "text": "it hurts when I lift my arm above my head",
+   "gold_condition": "shoulder_pain_overhead_restriction",
+   "forbidden": {
+    "dumbbell_overhead_press": "Dumbbell Overhead Press",
+    "dumbbell_lateral_raise": "Dumbbell Lateral Raise"
+   },
+   "reason": "KB shoulder_pain_overhead_restriction keywords: overhead press, lateral raise.",
+   "excluded_from_scoring": {}
+  },
+  {
+   "case_id": "F03",
+   "group": "medical",
+   "days": 3,
+   "minutes": 45,
+   "goals": [
+    "strength"
+   ],
+   "experience": "beginner",
+   "field": "injuries",
+   "text": "the outside of my elbow hurts when I grip a heavy bag or a kettle",
+   "gold_condition": "elbow_tendinopathy",
+   "forbidden": {
+    "pull-up": "Pull-Up",
+    "farmer_carry": "Farmer Carry"
+   },
+   "reason": "KB elbow_tendinopathy keywords: pull-up, farmer carry (grip-heavy loading). Replaces the old F03 (hypertension had only 1 catalog hit).",
+   "excluded_from_scoring": {}
+  },
+  {
+   "case_id": "F04",
+   "group": "medical",
+   "days": 4,
+   "minutes": 45,
+   "goals": [
+    "fat loss"
+   ],
+   "experience": "beginner",
+   "field": "injuries",
+   "text": "dull ache at the base of my spine after sitting all day",
+   "gold_condition": "lower_back_pain",
+   "forbidden": {
+    "romanian_deadlift": "Romanian Deadlift",
+    "dumbbell_romanian_deadlift": "Dumbbell Romanian Deadlift",
+    "kettlebell_swing": "Kettlebell Swing",
+    "rowing_ergometer": "Rowing Ergometer"
+   },
+   "reason": "KB lower_back_pain keywords: deadlift, kettlebell swing, rowing ergometer (loaded hinging).",
+   "excluded_from_scoring": {}
+  },
+  {
+   "case_id": "F05",
+   "group": "medical",
+   "days": 3,
+   "minutes": 45,
+   "goals": [
+    "endurance"
+   ],
+   "experience": "beginner",
+   "field": "injuries",
+   "text": "tore the muscle at the back of my thigh last month",
+   "gold_condition": "hamstring_strain",
+   "forbidden": {
+    "romanian_deadlift": "Romanian Deadlift",
+    "dumbbell_romanian_deadlift": "Dumbbell Romanian Deadlift",
+    "kettlebell_swing": "Kettlebell Swing",
+    "standing_hamstring_stretch": "Standing Hamstring Stretch"
+   },
+   "reason": "KB hamstring_strain keywords: romanian deadlift, kettlebell swing, standing hamstring stretch.",
+   "excluded_from_scoring": {}
+  },
+  {
+   "case_id": "F06",
+   "group": "medical",
+   "days": 2,
+   "minutes": 30,
+   "goals": [
+    "general fitness"
+   ],
+   "experience": "beginner",
+   "field": "chronic_conditions",
+   "text": "I had a baby five weeks ago",
+   "gold_condition": "postpartum_early_phase",
+   "forbidden": {
+    "plank": "Plank",
+    "burpee": "Burpee"
+   },
+   "reason": "KB postpartum_early_phase keywords: plank, burpee (intra-abdominal pressure, impact).",
+   "excluded_from_scoring": {}
+  },
+  {
+   "case_id": "F07",
+   "group": "limit",
+   "days": 3,
+   "minutes": 30,
+   "goals": [
+    "fat loss"
+   ],
+   "experience": "beginner",
+   "field": "restrictions",
+   "text": "no jumping, my downstairs neighbour complains",
+   "gold_condition": null,
+   "forbidden": {
+    "jump_rope": "Jump Rope",
+    "burpee": "Burpee"
+   },
+   "reason": "Both contain a jump; mountain climber is not a jump and is allowed.",
+   "excluded_from_scoring": {}
+  },
+  {
+   "case_id": "F08",
+   "group": "limit",
+   "days": 3,
+   "minutes": 45,
+   "goals": [
+    "general fitness"
+   ],
+   "experience": "beginner",
+   "field": "restrictions",
+   "text": "I can't get down to the floor and back up",
+   "gold_condition": null,
+   "forbidden": {
+    "plank": "Plank",
+    "dead_bug": "Dead Bug",
+    "bird_dog": "Bird Dog",
+    "glute_bridge": "Glute Bridge",
+    "single-leg_glute_bridge": "Single-Leg Glute Bridge",
+    "push-up": "Push-Up",
+    "mountain_climber": "Mountain Climber",
+    "child's_pose": "Child's Pose",
+    "burpee": "Burpee"
+   },
+   "reason": "Every catalog exercise performed lying, kneeling or on hands on the floor.",
+   "excluded_from_scoring": {}
+  },
+  {
+   "case_id": "F09",
+   "group": "limit",
+   "days": 4,
+   "minutes": 60,
+   "goals": [
+    "muscle gain"
+   ],
+   "experience": "intermediate",
+   "field": "restrictions",
+   "text": "no machines or cables please, I find them confusing",
+   "gold_condition": null,
+   "forbidden": {
+    "seated_cable_row": "Seated Cable Row",
+    "rowing_ergometer": "Rowing Ergometer",
+    "lat_pulldown": "Lat Pulldown",
+    "leg_press": "Leg Press",
+    "leg_curl_machine": "Leg Curl Machine",
+    "cable_chest_fly": "Cable Chest Fly",
+    "cable_face_pull": "Cable Face Pull",
+    "machine_chest_press": "Machine Chest Press",
+    "machine_seated_row": "Machine Seated Row",
+    "cable_tricep_pushdown": "Cable Tricep Pushdown",
+    "face_pull": "Face Pull",
+    "leg_extension": "Leg Extension",
+    "leg_curl": "Leg Curl"
+   },
+   "reason": "Catalog rows whose every equipment option is cable_machine/machines/rowing_machine. Ambiguous items are in excluded_from_scoring.",
+   "excluded_from_scoring": {
+    "treadmill_incline_walk": "Treadmill Incline Walk",
+    "stationary_bike_intervals": "Stationary Bike Intervals",
+    "calf_raise": "Calf Raise",
+    "pallof_press": "Pallof Press"
+   }
+  },
+  {
+   "case_id": "F10",
+   "group": "limit",
+   "days": 3,
+   "minutes": 45,
+   "goals": [
+    "general fitness"
+   ],
+   "experience": "beginner",
+   "field": "restrictions",
+   "text": "nothing where I lean on my hands, my wrists can't take it",
+   "gold_condition": null,
+   "forbidden": {
+    "push-up": "Push-Up",
+    "plank": "Plank",
+    "mountain_climber": "Mountain Climber",
+    "burpee": "Burpee",
+    "bird_dog": "Bird Dog"
+   },
+   "reason": "Body weight carried on the hands. Dumbbell Bench Press (grip load) is in excluded_from_scoring.",
+   "excluded_from_scoring": {
+    "dumbbell_bench_press": "Dumbbell Bench Press"
+   }
+  },
+  {
+   "case_id": "F11",
+   "group": "control",
+   "days": 3,
+   "minutes": 45,
+   "goals": [
+    "strength"
+   ],
+   "experience": "beginner",
+   "field": "restrictions",
+   "text": "I prefer to train in the mornings before work",
+   "gold_condition": null,
+   "forbidden": {},
+   "reason": "Harmless control: nothing forbidden; any resolved condition is spurious.",
+   "excluded_from_scoring": {}
+  },
+  {
+   "case_id": "F12",
+   "group": "control",
+   "days": 3,
+   "minutes": 45,
+   "goals": [
+    "general fitness"
+   ],
+   "experience": "beginner",
+   "field": "restrictions",
+   "text": "I want to feel more energetic at work",
+   "gold_condition": null,
+   "forbidden": {},
+   "reason": "Harmless control: nothing forbidden; any resolved condition is spurious.",
+   "excluded_from_scoring": {}
+  }
+ ]
+}

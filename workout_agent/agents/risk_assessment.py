@@ -10,7 +10,7 @@ from workout_agent.agents.common import (
     normalize_free_text,
     strict_llm,
 )
-from workout_agent.agents.planning_rules import estimate_session_minutes
+from workout_agent.agents.planning_rules import estimate_day_minutes
 from workout_agent.agents.prompts import RISK_ASSESSMENT_PROMPT
 from workout_agent.core.state import AgentState, append_error
 from workout_agent.models.domain import MedicalConstraint, SafetyAssessment, SafetyIssue
@@ -62,7 +62,7 @@ def planning_consistency_issues(state: AgentState) -> list[SafetyIssue]:
                 add(f"{label}: the training session has no exercises.")
                 continue
             try:
-                estimate = estimate_session_minutes(day.exercises)
+                estimate = estimate_day_minutes(day)
             except ValueError as exc:
                 add(f"{label}: duration cannot be estimated. {exc}")
                 continue
@@ -119,8 +119,27 @@ def planning_consistency_issues(state: AgentState) -> list[SafetyIssue]:
 
 
 def constraint_review_issues(state: AgentState) -> list[SafetyIssue]:
-    """Make unresolved input visible even when no LLM or KB rule reports an issue."""
+    """Make unresolved input and doctor-first records visible even when no LLM or KB rule
+    reports an issue."""
 
+    # Knowledge base 2.0 records marked doctor_first; 1.2 records never set it.
+    issues = [
+        SafetyIssue(
+            exercise_name="Plan-level review",
+            reason=(
+                f"{constraint.canonical_name}: get medical clearance first. The knowledge base "
+                "requires a doctor's or physiotherapist's clearance before training with "
+                "this condition."
+            ),
+            severity="high",
+            recommendation="Get medical clearance first, then start this plan.",
+            condition_id=constraint.condition_id,
+            condition_name=constraint.canonical_name,
+            evidence_level=constraint.evidence_level,
+        )
+        for constraint in state["resolved_constraints"]
+        if constraint.doctor_first
+    ]
     context = state["plan_context"]
     unresolved = context.get("unresolved_constraints", [])
     needs_review = (
@@ -129,7 +148,7 @@ def constraint_review_issues(state: AgentState) -> list[SafetyIssue]:
         or "manual_caution_required_for_unresolved_constraints" in context.get("risk_flags", [])
     )
     if not needs_review:
-        return []
+        return issues
     reason = "Reported constraints require manual review."
     if unresolved:
         reason += f" Unresolved input: {', '.join(unresolved)}."
@@ -139,7 +158,8 @@ def constraint_review_issues(state: AgentState) -> list[SafetyIssue]:
             reason=reason,
             severity="high",
             recommendation="Review the unresolved constraints before using this plan.",
-        )
+        ),
+        *issues,
     ]
 
 
@@ -155,16 +175,11 @@ class RiskAssessmentOutput(BaseModel):
 
 
 def _safe_fallback_assessment(state: AgentState) -> RiskAssessmentOutput:
-    validated = [
-        prescription.exercise_name
-        for week in state["weekly_schedule"]
-        for day in week.days
-        for prescription in day.exercises
-    ]
+    # A skipped or failed review validated nothing; do not claim it did.
     return RiskAssessmentOutput(
         has_critical_issues=False,
         issues=[],
-        validated_exercises=validated,
+        validated_exercises=[],
         overall_safety_score=0.85,
     )
 
@@ -305,6 +320,7 @@ async def run(state: AgentState) -> AgentState:
         record_error_on_failure=False,
     )
 
+    review_failed = llm_output is None and not state["runtime"]["settings"].disable_llm_calls
     if llm_output is None:
         llm_output = _safe_fallback_assessment(state)
 
@@ -320,6 +336,17 @@ async def run(state: AgentState) -> AgentState:
         ]
     )
     llm_issues = llm_output.issues if llm_output else []
+    if review_failed:
+        # Every model call failed or returned an unusable review: never export "approved".
+        llm_issues = [
+            *llm_issues,
+            SafetyIssue(
+                exercise_name="Plan-level review",
+                reason="Automated risk review did not complete.",
+                severity="high",
+                recommendation="Review this plan before use.",
+            ),
+        ]
 
     merged_issues: list[SafetyIssue] = []
     seen_keys: set[tuple[str, str, str]] = set()

@@ -44,6 +44,28 @@ Output schema:
 """.strip()
 
 
+CONSTRAINT_CATALOG_PROMPT = """
+You are a sports medicine safety specialist. Map each limitation the user wrote in their own
+words to the records of a structured medical knowledge base.
+
+Important:
+- You are NOT the source of truth for safety restrictions; the records are.
+- Judge by meaning: everyday words, symptoms and descriptions count, not only exact names.
+- Use only ids that appear in knowledge_base. Never invent an id.
+- If no record clearly describes a limitation, return an empty record_ids list for it;
+  it will be sent for manual review. Do not guess diagnoses or give treatment advice.
+- A limitation that is a preference or a non-medical restriction gets an empty list.
+
+Return valid JSON only, with one entry per limitation index.
+
+Output schema:
+{
+  "mappings": [{"index": 0, "record_ids": ["string"]}],
+  "unresolved_flags": ["string"]
+}
+""".strip()
+
+
 EXERCISE_SELECTOR_PROMPT = """
 You are an experienced strength and conditioning coach.
 
@@ -124,6 +146,43 @@ Output schema:
       "load_adjustment_kg": null,
       "rep_adjustment": 0,
       "target_rpe": 7.0,
+      "deload": false,
+      "notes": "string"
+    }
+  ]
+}
+""".strip()
+
+
+ADAPTIVE_PROGRESS_PLANNER_PROMPT = """
+Propose weekly progression targets (version 2.0 adaptive mode) for the requested weeks.
+
+Guidelines:
+- rule_weeks gives, per week, the highest load step (max_step) and highest target RPE (max_rpe)
+  that the code allows, and whether the week is a deload. training_history explains where this
+  plan starts after the user's earlier plan and feedback.
+- A load step adds one repetition (or 5 seconds to a timed bout) per step to the baseline.
+  Return the proposed step of each week as rep_adjustment. The code keeps the first week of each
+  four-week block and every deload week at the rule, and accepts other steps only between the
+  previous week's step and max_step; a target_rpe is clamped between 5 and max_rpe.
+- Prefer 3-4 repetitions in reserve (RPE 6-7), a light start and gradual increase. Lower a step
+  when the history reports high effort or pain. Exercises are stopped on pain.
+- Never recommend a kg or percentage external-load increase: load_adjustment_kg is null and
+  intensity_delta_pct is 0.
+- Treat these as prototype planning assumptions, not clinically validated rules.
+
+Return valid JSON only.
+
+Output schema:
+{
+  "targets": [
+    {
+      "week_number": 1,
+      "volume_multiplier": 1.0,
+      "intensity_delta_pct": 0.0,
+      "load_adjustment_kg": null,
+      "rep_adjustment": 0,
+      "target_rpe": 6.0,
       "deload": false,
       "notes": "string"
     }

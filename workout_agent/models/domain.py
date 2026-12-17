@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
+from pydantic.json_schema import SkipJsonSchema
 
 
 class UserMetrics(BaseModel):
@@ -54,6 +55,14 @@ class ConstraintProfile(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+def _is_none(value: object) -> bool:
+    return value is None
+
+
+def _is_falsy(value: object) -> bool:
+    return not value
+
+
 class EvidenceSource(BaseModel):
     """Evidence metadata attached to a medical constraint."""
 
@@ -83,6 +92,10 @@ class MedicalConstraint(BaseModel):
     risk_level: str = "moderate"
     evidence_level: str | None = None
     sources: list[EvidenceSource] = Field(default_factory=list)
+    # Knowledge base 2.0: medical clearance before training, and plain stop rules. Omitted
+    # from dumps when unset, so 1.2 records reach the model prompts unchanged.
+    doctor_first: bool = Field(default=False, exclude_if=_is_falsy)
+    stop_criteria: list[str] = Field(default_factory=list, exclude_if=_is_falsy)
 
     model_config = ConfigDict(extra="ignore")
 
@@ -132,6 +145,16 @@ class ExercisePrescription(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class SessionBlock(BaseModel):
+    """A timed non-catalog block of a session (protocol 2.0 warm-up or cool-down)."""
+
+    minutes_min: int = Field(ge=1, le=30)
+    minutes_max: int = Field(ge=1, le=30)
+    description: str
+
+    model_config = ConfigDict(extra="forbid")
+
+
 class DayPlan(BaseModel):
     """Single training day plan."""
 
@@ -141,6 +164,10 @@ class DayPlan(BaseModel):
     exercises: list[ExercisePrescription] = Field(default_factory=list)
     estimated_duration_minutes: float | None = Field(default=None, ge=0.0)
     duration_estimate_note: str | None = None
+    # Protocol 2.0 only. Hidden from the JSON schema and omitted when unset, so the
+    # schema sent to the single call and protocol 1.2 plan output stay unchanged.
+    warm_up: SkipJsonSchema[SessionBlock | None] = Field(default=None, exclude_if=_is_none)
+    cool_down: SkipJsonSchema[SessionBlock | None] = Field(default=None, exclude_if=_is_none)
 
     model_config = ConfigDict(extra="forbid")
 

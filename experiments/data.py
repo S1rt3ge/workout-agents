@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 
 from scripts.seed_exercises import EXERCISES
-from scripts.seed_medical_constraints import MEDICAL_CONSTRAINTS
+from scripts.seed_medical_constraints import KNOWLEDGE_BASES, MEDICAL_CONSTRAINTS
 from workout_agent.agents.exercise_selector import _eligible_candidates
 from workout_agent.models.api import GeneratePlanRequest
 from workout_agent.models.domain import Exercise, MedicalConstraint
@@ -108,14 +108,14 @@ def request_for(profile: dict, request_id: str, weeks: int | None = None):
     return GeneratePlanRequest.model_validate(payload)
 
 
-def matching_conditions(request: GeneratePlanRequest):
+def matching_conditions(request: GeneratePlanRequest, records=MEDICAL_CONSTRAINTS):
     terms = [term for values in request.constraints.model_dump().values() for term in values]
     matched = []
     unresolved = []
     for term in terms:
         hits = [
             row
-            for row in MEDICAL_CONSTRAINTS
+            for row in records
             if normalize(term)
             in {
                 normalize(value)
@@ -130,9 +130,9 @@ def matching_conditions(request: GeneratePlanRequest):
     return matched, unresolved
 
 
-def baseline_knowledge(request):
+def baseline_knowledge(request, knowledge_base=MEDICAL_CONSTRAINTS):
     """Shared eligibility rules; no arbitrary top-K or LLM-informed selection."""
-    records, unresolved = matching_conditions(request)
+    records, unresolved = matching_conditions(request, knowledge_base)
     conditions = [MedicalConstraint.model_validate(row) for row in records]
     contraindications = list(request.constraints.contraindications)
     contraindications.extend(
@@ -170,12 +170,18 @@ class MemoryCatalog:
 
 
 class MemoryMedical:
+    def __init__(self, records=MEDICAL_CONSTRAINTS):
+        self.records = records
+
+    async def list_constraints(self, limit=100):
+        return deepcopy(self.records[:limit])
+
     async def find_by_aliases_or_names(self, terms):
         normalized = {normalize(term) for term in terms if normalize(term)}
         return deepcopy(
             [
                 row
-                for row in MEDICAL_CONSTRAINTS
+                for row in self.records
                 if normalized.intersection(
                     {
                         normalize(value)
@@ -198,6 +204,10 @@ class MemoryPlans:
         self.plans.append(plan)
         return plan.plan_id
 
+    async def latest_plan_for_user(self, user_id):
+        mine = [plan for plan in self.plans if plan.user_id == user_id]
+        return mine[-1].model_dump(mode="python") if mine else None
+
 
 class MemoryUsers:
     async def upsert_user_profile(self, user_id, profile_payload):
@@ -207,7 +217,15 @@ class MemoryUsers:
 class MemoryEvents:
     def __init__(self, client):
         self.events = []
+        self.feedback = []
         self.client = client
+
+    async def save_feedback(self, **entry):
+        entry.setdefault("pain", bool(entry.get("painful_exercise_ids")))
+        self.feedback.append({"event_type": "plan_feedback", **entry})
+
+    async def list_feedback(self, user_id):
+        return [deepcopy(entry) for entry in self.feedback if entry["user_id"] == user_id]
 
     async def log_event(self, **event):
         self.events.append({**event, "timestamp": datetime.now(UTC).isoformat()})
@@ -215,20 +233,33 @@ class MemoryEvents:
             self.client.stage = event["agent"]
 
 
-def runtime(client, *, model, deterministic=False, strict=False):
+def runtime(
+    client,
+    *,
+    model,
+    deterministic=False,
+    strict=False,
+    protocol="1.2",
+    constraint_mapping=None,
+    progression_mode="fixed_cycle",
+):
     return {
         "settings": SimpleNamespace(
             max_risk_retries=2,
+            # fixed_cycle reproduces the v1.2 runs; protocol 2.0 uses adaptive.
+            progression_mode=progression_mode,
             disable_llm_calls=deterministic,
             # strict: each role uses only its model answer (no fallback, repair or retry).
             strict_llm=strict,
+            protocol_version=protocol,
+            constraint_mapping=constraint_mapping,
             ollama_dev_model=model,
             ollama_eval_model=model,
             use_vector_search=False,
         ),
         "ollama_client": client,
         "exercise_repository": MemoryCatalog(),
-        "medical_constraint_repository": MemoryMedical(),
+        "medical_constraint_repository": MemoryMedical(KNOWLEDGE_BASES[protocol]),
         "workout_plan_repository": MemoryPlans(),
         "user_repository": MemoryUsers(),
         "session_log_repository": MemoryEvents(client),

@@ -34,9 +34,20 @@ class Settings(BaseSettings):
     anthropic_max_tokens: int = Field(default=ANTHROPIC_MAX_TOKENS, alias="ANTHROPIC_MAX_TOKENS")
     anthropic_effort: str = Field(default=ANTHROPIC_EFFORT, alias="ANTHROPIC_EFFORT")
 
+    # 1.2 reproduces the evaluated behaviour; 2.0 turns on the knowledge-base 2.0 changes.
+    protocol_version: Literal["1.2", "2.0"] = Field(default="1.2", alias="PROTOCOL_VERSION")
+    # Unset: catalog under protocol 2.0, exact under 1.2.
+    constraint_mapping: Literal["exact", "catalog"] | None = Field(
+        default=None, alias="CONSTRAINT_MAPPING"
+    )
+
     api_env: str = Field(default="development", alias="API_ENV")
     use_vector_search: bool = Field(default=False, alias="USE_VECTOR_SEARCH")
     max_risk_retries: int = Field(default=2, alias="MAX_RISK_RETRIES")
+    # fixed_cycle reproduces v1.2 (feedback unused); adaptive is the version 2.0 progression.
+    progression_mode: Literal["fixed_cycle", "adaptive"] = Field(
+        default="adaptive", alias="PROGRESSION_MODE"
+    )
     exercise_vector_index_name: str = Field(
         default="exercise_embedding_index",
         alias="MONGODB_EXERCISE_VECTOR_INDEX",

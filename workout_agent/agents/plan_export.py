@@ -8,6 +8,7 @@ from workout_agent.agents.common import log_agent_event, strict_llm
 from workout_agent.agents.risk_assessment import constraint_review_issues
 from workout_agent.core.state import AgentState, append_error
 from workout_agent.models.domain import (
+    DecisionExplanation,
     EvidenceSource,
     ResolvedConstraintSummary,
     SafetyAssessment,
@@ -44,6 +45,27 @@ def _build_evidence_references(state: AgentState) -> list[EvidenceSource]:
     return references
 
 
+def _stop_criteria_explanation(state: AgentState) -> DecisionExplanation | None:
+    """Carry the matched records' stop rules into the plan (knowledge base 2.0 only)."""
+
+    rules = [
+        f"{constraint.canonical_name}: {rule}"
+        for constraint in state["resolved_constraints"]
+        for rule in constraint.stop_criteria
+    ]
+    if not rules:
+        return None
+    return DecisionExplanation(
+        decision_id="stop_criteria",
+        title="When to stop training",
+        rationale=(
+            "Stop rules from the knowledge-base records matched to your reported "
+            "constraints. They do not replace medical advice."
+        ),
+        supporting_factors=rules,
+    )
+
+
 async def run(state: AgentState) -> AgentState:
     """Build final WorkoutPlan object and persist to MongoDB."""
 
@@ -72,6 +94,16 @@ async def run(state: AgentState) -> AgentState:
     for issue in [] if strict_llm(state) else constraint_review_issues(state):
         if issue not in safety_assessment.issues:
             safety_assessment.issues.append(issue)
+    # v2.0: an exercise reported painful in two sessions was removed; keep it visible.
+    for exercise_id in state["plan_context"].get("training_history", {}).get("removed", []):
+        safety_assessment.issues.append(
+            SafetyIssue(
+                exercise_name=exercise_id,
+                reason="Reported painful in two or more sessions; removed from this plan.",
+                severity="moderate",
+                recommendation="If the pain persists, consult a physician or physiotherapist.",
+            )
+        )
     if state["safety_assessment"] is None:
         safety_assessment.issues.append(
             SafetyIssue(
@@ -89,6 +121,10 @@ async def run(state: AgentState) -> AgentState:
         status = "needs_review"
     if state["errors"]:
         status = "needs_review" if status == "approved" else status
+
+    stop_rules = _stop_criteria_explanation(state)
+    if stop_rules and stop_rules not in state["explanations"]:
+        state["explanations"] = [*state["explanations"], stop_rules]
 
     final_plan = WorkoutPlan(
         plan_id=str(uuid4()),
@@ -108,6 +144,7 @@ async def run(state: AgentState) -> AgentState:
             "error_count": len(state["errors"]),
             "blocked_exercise_count": len(state["blocked_exercise_ids"]),
             "resolved_constraint_count": len(state["resolved_constraints"]),
+            **state["plan_context"].get("progression_metadata", {}),
         },
     )
 

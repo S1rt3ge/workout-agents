@@ -61,13 +61,16 @@ This prototype has no authentication and is intended for local synthetic-data ev
 - Unknown constraints produce review flags.
 - Push/Pull/Lower/Upper routing and weekday/recovery checks.
 - API supports 1–24 weeks; onboarding offers 2–5 days per week.
-- Actual repetition/RPE changes in repeating four-week cycles, including deloads.
+- Version 2.0 progression (PROGRESSION_MODE=adaptive, default): bounded weekly load steps,
+  reps-in-reserve targets and a week-4 deload; the next plan starts from the last stored plan
+  and its session feedback (high RPE, pain, skipped sessions). PROGRESSION_MODE=fixed_cycle
+  restores the v1.2 repeating four-week cycle. Rules: docs/PROGRESSION_V2.md.
 - Documented duration estimates and budget fitting reserving time for peak repetitions.
 - Plan/exercise review issues, explanations, persistence and live SSE progress.
 - Plan history and stored feedback.
 
-Feedback does not automatically change plans. Progression is predefined and does
-not infer kilogram loads without performance data. Duration is a planning proxy,
+In fixed_cycle mode feedback does not change plans. Neither mode infers kilogram
+loads without performance data. Duration is a planning proxy,
 not a measured workout. The 52-exercise/14-constraint corpus is not clinically validated.
 
 ## Workflow and storage
@@ -203,6 +206,84 @@ new directory lists `resume.reused`, `resume.rerun` and `resume.contaminated_in_
 Restarting an output directory that contains such trials is refused.
 `python -m experiments.contaminated RESULTS.jsonl [--write-clean OUT.jsonl]` lists the
 affected trials per arm.
+
+### Free-text profiles (exp2)
+
+`--profile-set freetext` runs the twelve frozen free-text profiles F01–F12 instead of
+N01–S06 (`experiments/freetext_profiles.json`, sha256 `3cfc4b067f33…3b3d`, checked into
+the manifest). Every arm and both providers work with it. Each trial record gets a
+`freetext` score: the lenient score (valid non-empty plan, no gold-forbidden exercise) and
+GCC, the primary metric (the same plus a complete and catalog-grounded schedule), the
+resolved gold record and spurious resolutions. With this set the single call
+(`single_call`, `single_agent`, the call inside `single_call_repair`) gets the whole
+medical knowledge base (14 records) and two extra prompt lines, as in exp2; with the
+default `main` set it is unchanged.
+
+One exp2 change applies to every run: when the model is on and the risk review fails or
+returns an unusable answer, the plan gets a high "Automated risk review did not
+complete." issue, so it is exported as `needs_review`, never `approved`. Before, such a
+plan could be approved. Model-off (`deterministic`) runs are unchanged. Every trial
+records `risk_review_failed`, and the manifest lists the active changes under
+`exp2_changes`. Details: `experiments/EXP2_PORT.md`.
+
+```powershell
+# F01–F12 × 3 repeats × five arms on Anthropic (export ANTHROPIC_API_KEY first)
+poetry run python -m experiments.runner --provider anthropic --mode llm --profile-set freetext --arms deterministic,single_call,single_call_repair,workflow_no_repair,workflow_full --weeks 1 --repeats 3 --timeout 600 --num-predict 12288 --output results/exp2-anthropic
+
+# GCC table per model and arm, with the exposed subset in brackets (thesis Table 2.13), then the exp2 tables
+poetry run python -m experiments.report_freetext results/exp2-anthropic
+```
+
+The exposed subset is F01 F02 F04 F05 F06 F08 F09 F10: the profiles where the model-off
+plan contains a forbidden exercise. Several output directories can be passed to one
+report; rows are grouped by model.
+
+### Protocol 2.0 (knowledge base 2.0)
+
+`--protocol 2.0` turns on six changes together; without the flag, or with `--protocol 1.2`, the
+runner behaves exactly as before (same role inputs, single-call prompt and schema, plans and manifest):
+
+- **Catalog constraint mapping.** The constraint receiver sends the model every knowledge-base record
+  (id, canonical name, aliases, one-line description) and each limitation by index; the model returns
+  record ids by meaning. Only ids that exist are accepted (others are logged in
+  `plan_context.rejected_constraint_ids`). The exact name/alias match always runs as well, so with the
+  model off, a failed or unusable answer, or a limitation the model leaves out, the result is the exact
+  match; text matched by neither stays unresolved and the plan needs review. `--constraint-mapping
+  exact` keeps the previous lookup under 2.0 (ablation); `catalog` with 1.2 is refused.
+- **Knowledge base 2.0**: 18 records; every forbidden keyword matches a catalog exercise. Changes and
+  sources to verify: `KB_CHANGES.md`.
+- **doctor_first**: a matched record with it makes the plan `needs_review` with a "get medical clearance
+  first" issue.
+- **stop_criteria**: the matched records' stop rules are added to the plan as the explanation
+  `stop_criteria`.
+- **Warm-up (5–7 min) and cool-down (3–5 min)** blocks on every day (`warm_up`, `cool_down`); the time
+  budget, the risk review and the duration metric count their upper bounds (12 min instead of 8).
+- **Adaptive progression** (`docs/PROGRESSION_V2.md`): bounded load steps with RPE 6 / 6.5 / 7 and a
+  week-4 deload. `--progression-mode fixed_cycle` keeps the 1.2 cycle under 2.0 (ablation); `adaptive`
+  with 1.2 is refused. Each trial starts with an empty plan history, so no feedback carries over.
+
+The manifest records `protocol_version: "2.0"` and `v2_options`; the corpus and the restriction
+metric use knowledge base 2.0. The single-call arms (`single_call`, the call inside
+`single_call_repair`) get the same 2.0 rules on both profile sets: the whole knowledge base 2.0
+(the workflow maps limitations against all of it), the prompt `V2_BASELINE_PROMPT` with the
+12-minute warm-up/cool-down proxy and the doctor_first and stop_criteria rules. The duration metric
+counts 12 minutes for a 2.0 day without blocks, so a single-call plan is scored by the same rule as
+a workflow plan.
+
+Differences between arms under 2.0 that stay by design: the single call is not told the progression
+rule (as under 1.2, and the nine checks score only internal consistency); `workflow_no_repair` keeps the
+1.2 progression, because the adaptive step clamps are a repair; inside `single_call_repair` the
+constraint receiver has no answer to replay and takes the exact name/alias match.
+
+```powershell
+# F01–F12 under protocol 2.0, all arms (export ANTHROPIC_API_KEY first)
+poetry run python -m experiments.runner --provider anthropic --mode llm --profile-set freetext --protocol 2.0 --arms deterministic,single_call,single_call_repair,workflow_no_repair,workflow_full --weeks 1 --repeats 3 --timeout 600 --num-predict 12288 --output results/exp2-v2-anthropic
+```
+
+Application: `PROTOCOL_VERSION=2.0` (optional `CONSTRAINT_MAPPING=exact|catalog`), and seed the
+knowledge base with the same variable: `PROTOCOL_VERSION=2.0 poetry run python scripts/seed_medical_constraints.py`.
+Seeding 1.2 again restores the 14 records but leaves the four new ones in the collection, so use a
+separate `MONGODB_DB_NAME` per protocol.
 
 The application uses the same switch: `LLM_PROVIDER=anthropic` together with
 `ANTHROPIC_API_KEY`, and optionally `ANTHROPIC_MODEL`, `ANTHROPIC_EFFORT` and

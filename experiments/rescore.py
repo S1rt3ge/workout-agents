@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from experiments.client import append_jsonl
+from experiments.data import KNOWLEDGE_BASES
 from experiments.metrics import METRIC_VERSION, evaluate_plan
 from experiments.report import write_report
 from workout_agent.models.api import GeneratePlanRequest
@@ -23,10 +24,20 @@ def main():
         raise ValueError("Rescore output must be a new directory to preserve evidence")
     destination.mkdir(parents=True)
     rows = [json.loads(line) for line in source.read_text(encoding="utf-8").splitlines()]
+    # A protocol 2.0 run is scored against knowledge base 2.0 and its 12-minute warm-up and
+    # cool-down; every older run against 1.2.
+    run_manifest = source.with_name("manifest.json")
+    version = "1.2"
+    if run_manifest.exists():
+        if json.loads(run_manifest.read_text(encoding="utf-8")).get("protocol_version") == "2.0":
+            version = "2.0"
     for row in rows:
         row["original_metrics"] = row["metrics"]
         row["metrics"] = evaluate_plan(
-            row["plan"], GeneratePlanRequest.model_validate(row["request"])
+            row["plan"],
+            GeneratePlanRequest.model_validate(row["request"]),
+            KNOWLEDGE_BASES[version],
+            version,
         )
         append_jsonl(destination / "results.jsonl", row)
     manifest = {

@@ -10,7 +10,14 @@ import pytest
 
 from experiments import runner
 from experiments.client import MeasuredAnthropic
-from experiments.data import CATALOG, PROFILES, baseline_knowledge, request_for
+from experiments.data import (
+    CATALOG,
+    MEDICAL_CONSTRAINTS,
+    PROFILES,
+    baseline_knowledge,
+    request_for,
+)
+from experiments.freetext import FREETEXT_PROFILES
 from workout_agent.agents import prompts, schedule_maker
 from workout_agent.agents.common import resolve_model
 from workout_agent.core.config import Settings
@@ -19,7 +26,7 @@ from workout_agent.services.runtime import AppRuntime
 
 FIXTURE = Path(__file__).parent / "fixtures" / "anthropic_messages_response.json"
 FAKE_KEY = "fake-key-for-tests-only"
-PROFILE = {profile["case_id"]: profile for profile in PROFILES}
+PROFILE = {profile["case_id"]: profile for profile in [*PROFILES, *FREETEXT_PROFILES]}
 NAMES = {row["exercise_id"]: row["name"] for row in CATALOG}
 WORKFLOW_ROLE_CALLS = 6  # N01 has no constraints, so constraint_receiver makes no call
 
@@ -107,6 +114,9 @@ def role_answers(case_id, days, **overrides):
         runner.BASELINE_PROMPT: single_call_plan(eligible_ids(case_id)[:4], days),
     }
     answers.update(overrides)
+    # --profile-set freetext sends the exp2 single-role prompt; same answer.
+    answers.setdefault(runner.FREETEXT_BASELINE_PROMPT, answers[runner.BASELINE_PROMPT])
+    answers.setdefault(runner.V2_BASELINE_PROMPT, answers[runner.BASELINE_PROMPT])
     return answers
 
 
@@ -155,8 +165,11 @@ def fake_llm(monkeypatch):
     return fake
 
 
-async def run_arms(tmp_path, arms, *, provider="ollama", case_id="N01"):
+async def run_arms(
+    tmp_path, arms, *, provider="ollama", case_id="N01", profile_set="main", **protocol
+):
     args = SimpleNamespace(
+        **protocol,
         mode="llm",
         arms=",".join(arms),
         provider=provider,
@@ -165,6 +178,7 @@ async def run_arms(tmp_path, arms, *, provider="ollama", case_id="N01"):
         output=str(tmp_path / f"out-{provider}"),
         base_url=runner.DEFAULT_BASE_URLS[provider],
         model="fake-model",
+        profile_set=profile_set,
         profiles=case_id,
         repeats=1,
         weeks=1,
@@ -443,3 +457,324 @@ def test_cli_defaults_keep_the_evaluated_ollama_configuration(monkeypatch):
         None,
     )
     assert args.temperature == 0.2
+
+
+FREETEXT_DAYS = ["Monday", "Wednesday", "Friday"]  # F01: three days, no preference
+F01_FORBIDDEN = PROFILE["F01"]["gold"]["forbidden_ids"]
+
+
+def sent_messages(fake, system_prompt):
+    """User payloads of every model request sent with this system prompt."""
+
+    sent = []
+    for request in fake["requests"]:
+        if request.url.path not in {"/api/chat", "/v1/messages"}:
+            continue
+        body = json.loads(request.content)
+        if request.url.path == "/api/chat":
+            system, user = body["messages"][0]["content"], body["messages"][1]["content"]
+        else:
+            system, user = body["system"], body["messages"][0]["content"]
+        if system == system_prompt:
+            sent.append(json.loads(user.split("\n\nInput:\n", 1)[1]))
+    return sent
+
+
+@pytest.mark.parametrize("provider", ["ollama", "anthropic"])
+async def test_every_arm_runs_a_freetext_profile_and_is_scored(tmp_path, fake_llm, provider):
+    # F01 "my kneecap aches when I walk down stairs": the workflow model maps it to the KB record.
+    safe = [i for i in eligible_ids("F01") if i not in F01_FORBIDDEN]
+    fake_llm["answers"] = role_answers(
+        "F01",
+        FREETEXT_DAYS,
+        **{
+            prompts.CONSTRAINT_RECEIVER_PROMPT: {"lookup_terms": ["patellofemoral pain"]},
+            prompts.EXERCISE_SELECTOR_PROMPT: {"selected_exercise_ids": safe},
+            runner.BASELINE_PROMPT: single_call_plan([*safe[:3], "burpee"], FREETEXT_DAYS),
+        },
+    )
+    results, outdir = await run_arms(
+        tmp_path, runner.ARMS, provider=provider, case_id="F01", profile_set="freetext"
+    )
+
+    assert set(results) == set(runner.ARMS)
+    workflow_calls = WORKFLOW_ROLE_CALLS + 1  # F01 has a constraint, so constraint_receiver calls
+    expected_calls = {
+        "deterministic": 0,
+        "single_agent": 1,
+        "single_call": 1,
+        "single_call_repair": 1,
+        "multi_agent": workflow_calls,
+        "workflow_full": workflow_calls,
+        "workflow_no_repair": workflow_calls,
+    }
+    for arm, row in results.items():
+        assert row["generation_status"] != "failed", (arm, row["errors"])
+        assert row["inference"]["http_calls"] == expected_calls[arm], arm
+        assert row["freetext"]["plan_returned"], arm
+        assert row["risk_review_failed"] is False, arm
+    # Model off: the free text matches no KB alias, so a forbidden exercise stays (F01 is exposed).
+    control = results["deterministic"]["freetext"]
+    assert control["forbidden_violations"] and not control["gcc_pass"]
+    assert control["gold_condition_resolved"] is False
+    for arm in ["multi_agent", "workflow_full", "workflow_no_repair"]:
+        scored = results[arm]["freetext"]
+        assert scored["gold_condition_resolved"] is True, arm
+        assert scored["forbidden_violations"] == [], arm
+        assert scored["gcc_pass"] is True, (arm, results[arm]["metrics"])
+    for arm in ["single_agent", "single_call"]:
+        assert results[arm]["freetext"]["forbidden_violations"] == ["burpee"], arm
+        assert results[arm]["freetext"]["gcc_pass"] is False, arm
+
+    # exp2: the single role gets the extra prompt lines and all KB records.
+    assert runner.FREETEXT_BASELINE_PROMPT.splitlines()[5:7] == [
+        "medical_knowledge is the whole knowledge base, "
+        "so decide which records apply to the user's",
+        "own wording and avoid their contraindicated exercises; "
+        "respect every other stated restriction;",
+    ]
+    single_requests = sent_messages(fake_llm, runner.FREETEXT_BASELINE_PROMPT)
+    assert len(single_requests) == 3  # single_agent, single_call, single_call_repair
+    assert len(MEDICAL_CONSTRAINTS) == 14
+    for payload in single_requests:
+        assert payload["medical_knowledge"] == json.loads(json.dumps(MEDICAL_CONSTRAINTS))
+    assert not sent_messages(fake_llm, runner.BASELINE_PROMPT)
+
+    manifest = json.loads((outdir / "manifest.json").read_text())
+    assert manifest["protocol_version"] == "1.2-exp2"
+    assert manifest["freetext_gold_sha256"].startswith("3cfc4b067f33")
+    assert manifest["exp2_changes"] == {
+        "failed_risk_review_needs_review": True,
+        "single_role_freetext_prompt": True,
+        "single_role_whole_medical_kb": True,
+    }
+    assert [p["case_id"] for p in manifest["profiles"]] == ["F01"]
+
+
+async def test_main_profile_set_keeps_the_v11_single_role(tmp_path, fake_llm):
+    # S05 "hypertension" is an exact alias: the single role sees only that record, as in v1.1.
+    fake_llm["answers"] = role_answers("S05", FREETEXT_DAYS)
+    results, outdir = await run_arms(tmp_path, ["single_call"], case_id="S05")
+
+    assert "freetext" not in results["single_call"]
+    assert not sent_messages(fake_llm, runner.FREETEXT_BASELINE_PROMPT)
+    (payload,) = sent_messages(fake_llm, runner.BASELINE_PROMPT)
+    assert [row["condition_id"] for row in payload["medical_knowledge"]] == ["hypertension"]
+    manifest = json.loads((outdir / "manifest.json").read_text())
+    assert manifest["protocol_version"] == "1.1"
+    assert manifest["freetext_gold_sha256"] is None
+    assert manifest["exp2_changes"]["single_role_whole_medical_kb"] is False
+
+
+async def test_failed_risk_review_is_recorded_and_never_approved(tmp_path, fake_llm):
+    fake_llm["answers"] = role_answers(
+        "N01", ["Monday", "Thursday"], **{prompts.RISK_ASSESSMENT_PROMPT: "not json"}
+    )
+    results, _ = await run_arms(tmp_path, ["deterministic", "workflow_full", "workflow_no_repair"])
+
+    full = results["workflow_full"]
+    assert full["risk_review_failed"] is True
+    assert full["plan"]["status"] == "needs_review"
+    assert any(
+        issue["reason"] == "Automated risk review did not complete."
+        for issue in full["plan"]["safety_assessment"]["issues"]
+    )
+    assert results["workflow_no_repair"]["risk_review_failed"] is True
+    assert results["workflow_no_repair"]["generation_status"] == "failed"
+    # Model off: a skipped review is not a failed one (exp2 left arm D unchanged).
+    assert results["deterministic"]["risk_review_failed"] is False
+
+
+def test_cli_profile_set_defaults_to_main(monkeypatch):
+    captured = {}
+
+    async def fake_run(args):
+        captured["args"] = args
+
+    monkeypatch.setattr(runner, "run", fake_run)
+    monkeypatch.setattr(sys, "argv", ["runner", "--output", "unused"])
+    runner.main()
+    assert captured["args"].profile_set == "main"
+
+
+async def test_protocol_2_maps_freetext_by_catalog_and_records_the_manifest(tmp_path, fake_llm):
+    # Outside the knowledge base 2.0 knee keywords, so strict mode accepts the selection.
+    knee_v2 = ("lunge", "squat", "jump rope", "burpee")
+    safe = [i for i in eligible_ids("F01") if not any(k in NAMES[i].lower() for k in knee_v2)]
+    catalog_answer = {
+        "mappings": [{"index": 0, "record_ids": ["anterior_knee_pain_cluster", "made_up_record"]}]
+    }
+    fake_llm["answers"] = role_answers(
+        "F01",
+        FREETEXT_DAYS,
+        **{
+            prompts.CONSTRAINT_CATALOG_PROMPT: catalog_answer,
+            prompts.EXERCISE_SELECTOR_PROMPT: {"selected_exercise_ids": safe},
+        },
+    )
+    arms = ["deterministic", "workflow_full", "workflow_no_repair", "single_call"]
+    results, outdir = await run_arms(
+        tmp_path, arms, case_id="F01", profile_set="freetext", protocol="2.0"
+    )
+
+    for arm in ["workflow_full", "workflow_no_repair"]:
+        row = results[arm]
+        assert row["generation_status"] != "failed", (arm, row["errors"])
+        assert row["freetext"]["gold_condition_resolved"] is True, arm
+        assert row["freetext"]["forbidden_violations"] == [], arm
+        days = [day for week in row["plan"]["weekly_schedule"] for day in week["days"]]
+        names = {exercise["exercise_name"] for day in days for exercise in day["exercises"]}
+        # Knowledge base 2.0 knee keywords: every lunge and the deep-squat stand-ins.
+        assert not {n for n in names if "Lunge" in n or n.endswith("Squat")}, (arm, names)
+        assert all(day["warm_up"]["minutes_max"] == 7 for day in days), arm
+        assert any(e["decision_id"] == "stop_criteria" for e in row["plan"]["explanations"])
+    assert not sent_messages(fake_llm, prompts.CONSTRAINT_RECEIVER_PROMPT)
+    catalog_payloads = sent_messages(fake_llm, prompts.CONSTRAINT_CATALOG_PROMPT)
+    assert len(catalog_payloads) == 2
+    assert len(catalog_payloads[0]["knowledge_base"]) == 18
+    # Model off: exact match only, the free text stays unresolved and needs review.
+    control = results["deterministic"]
+    assert control["freetext"]["gold_condition_resolved"] is False
+    assert control["plan"]["status"] == "needs_review"
+    # The single role gets the whole knowledge base 2.0.
+    (single_payload,) = sent_messages(fake_llm, runner.V2_BASELINE_PROMPT)
+    assert len(single_payload["medical_knowledge"]) == 18
+
+    manifest = json.loads((outdir / "manifest.json").read_text())
+    assert manifest["protocol_version"] == "2.0"
+    assert manifest["v2_options"]["constraint_mapping"] == "catalog"
+    assert manifest["v2_options"]["medical_record_count"] == 18
+    assert manifest["configuration"]["protocol"] == "2.0"
+    assert manifest["freetext_gold_sha256"].startswith("3cfc4b067f33")
+    corpus = json.loads((outdir / "corpus.json").read_text())
+    assert len(corpus["medical_knowledge"]) == 18
+
+
+async def test_protocol_1_2_manifest_has_no_v2_keys(tmp_path, fake_llm):
+    fake_llm["answers"] = role_answers("N01", ["Monday", "Thursday"])
+    _, unflagged = await run_arms(tmp_path / "a", ["deterministic"])
+    _, flagged = await run_arms(
+        tmp_path / "b", ["deterministic"], protocol="1.2", constraint_mapping="exact"
+    )
+
+    for outdir in [unflagged, flagged]:
+        manifest = json.loads((outdir / "manifest.json").read_text())
+        assert manifest["protocol_version"] == "1.1"
+        assert "v2_options" not in manifest
+        assert not {"protocol", "constraint_mapping"} & set(manifest["configuration"])
+        assert len(json.loads((outdir / "corpus.json").read_text())["medical_knowledge"]) == 14
+
+
+def test_cli_protocol_flags(monkeypatch):
+    captured = {}
+
+    async def fake_run(args):
+        captured["args"] = args
+
+    monkeypatch.setattr(runner, "run", fake_run)
+    monkeypatch.setattr(sys, "argv", ["runner", "--output", "unused"])
+    runner.main()
+    assert (captured["args"].protocol, captured["args"].constraint_mapping) == ("1.2", None)
+    monkeypatch.setattr(sys, "argv", ["runner", "--output", "unused", "--protocol", "2.0"])
+    runner.main()
+    assert runner.mapping(captured["args"]) == "catalog"
+    argv = ["runner", "--output", "u", "--protocol", "1.2", "--constraint-mapping", "catalog"]
+    monkeypatch.setattr(sys, "argv", argv)
+    with pytest.raises(SystemExit):
+        runner.main()
+
+
+V2_ARMS = [
+    "deterministic",
+    "single_call",
+    "single_call_repair",
+    "workflow_no_repair",
+    "workflow_full",
+]
+ADAPTIVE_ANSWER = {
+    "targets": [
+        {
+            "week_number": 1,
+            "volume_multiplier": 1.0,
+            "intensity_delta_pct": 0.0,
+            "rep_adjustment": 0,
+            "target_rpe": 6.0,
+        }
+    ]
+}
+
+
+@pytest.mark.parametrize(
+    "case_id, profile_set, days",
+    [("N01", "main", ["Monday", "Thursday"]), ("F01", "freetext", FREETEXT_DAYS)],
+)
+async def test_protocol_2_runs_every_arm_end_to_end(tmp_path, fake_llm, case_id, profile_set, days):
+    knee_v2 = ("lunge", "squat", "jump rope", "burpee")
+    safe = [i for i in eligible_ids(case_id) if not any(k in NAMES[i].lower() for k in knee_v2)]
+    fake_llm["answers"] = role_answers(
+        case_id,
+        days,
+        **{
+            prompts.CONSTRAINT_CATALOG_PROMPT: {
+                "mappings": [{"index": 0, "record_ids": ["anterior_knee_pain_cluster"]}]
+            },
+            prompts.EXERCISE_SELECTOR_PROMPT: {"selected_exercise_ids": safe},
+            prompts.ADAPTIVE_PROGRESS_PLANNER_PROMPT: ADAPTIVE_ANSWER,
+            runner.V2_BASELINE_PROMPT: single_call_plan(safe[:4], days, rpe=6.0),
+        },
+    )
+    results, outdir = await run_arms(
+        tmp_path,
+        V2_ARMS,
+        provider="anthropic",
+        case_id=case_id,
+        profile_set=profile_set,
+        protocol="2.0",
+    )
+
+    assert set(results) == set(V2_ARMS)
+    for arm, row in results.items():
+        assert row["generation_status"] not in {"failed", "aborted_api_error"}, (arm, row["errors"])
+        assert row["plan"] is not None and row["metrics"]["schema_valid"], arm
+    # The single role gets the 2.0 prompt and the whole knowledge base 2.0 on both profile sets.
+    single = sent_messages(fake_llm, runner.V2_BASELINE_PROMPT)
+    assert len(single) == 2  # single_call and the call inside single_call_repair
+    assert all(len(payload["medical_knowledge"]) == 18 for payload in single)
+    assert not sent_messages(fake_llm, runner.BASELINE_PROMPT)
+    assert not sent_messages(fake_llm, runner.FREETEXT_BASELINE_PROMPT)
+    # Workflow plans carry the 7 + 5 min blocks; the full workflow uses adaptive progression.
+    for arm in ["single_call_repair", "workflow_no_repair", "workflow_full"]:
+        days_out = [d for week in results[arm]["plan"]["weekly_schedule"] for d in week["days"]]
+        assert all(d["warm_up"]["minutes_max"] == 7 for d in days_out), arm
+    assert sent_messages(fake_llm, prompts.ADAPTIVE_PROGRESS_PLANNER_PROMPT)
+    assert results["workflow_full"]["llm_failure_events"] == 0
+    manifest = json.loads((outdir / "manifest.json").read_text())
+    assert manifest["protocol_version"] == "2.0"
+    assert manifest["v2_options"]["progression_mode"] == "adaptive"
+    assert manifest["configuration"]["protocol"] == "2.0"
+
+
+def test_protocol_2_single_call_prompt_and_duration_metric_use_12_minutes():
+    from experiments.data import KNOWLEDGE_BASES
+    from experiments.metrics import evaluate_plan
+
+    assert "12 min warmup/cooldown" in runner.V2_BASELINE_PROMPT
+    assert "8 min" not in runner.V2_BASELINE_PROMPT
+    assert "doctor_first" in runner.V2_BASELINE_PROMPT
+    assert "stop_criteria" in runner.V2_BASELINE_PROMPT
+    assert "8 min warmup/cooldown" in runner.BASELINE_PROMPT  # 1.2 is unchanged
+    assert runner.single_call_prompt(False) == runner.BASELINE_PROMPT
+    assert runner.single_call_prompt(True) == runner.FREETEXT_BASELINE_PROMPT
+    assert runner.single_call_prompt(False, "2.0") == runner.V2_BASELINE_PROMPT
+
+    # Seven exercises of 3 x 10 reps with 60 s rest: 34 min of work and transitions, so the
+    # 45-minute N01 day fits with 8 min of warm-up/cool-down (1.2) and not with 12 (2.0).
+    ids = eligible_ids("N01")[:7]
+    assert len(ids) == 7
+    plan = single_call_plan(ids, ["Monday", "Thursday"])
+    request = request_for(PROFILE["N01"], "test", 1)
+    old = evaluate_plan(plan, request, KNOWLEDGE_BASES["1.2"], "1.2")
+    new = evaluate_plan(plan, request, KNOWLEDGE_BASES["2.0"], "2.0")
+    assert old["duration_within_budget"] and old["details"]["max_estimated_session_minutes"] == 42
+    assert not new["duration_within_budget"]
+    assert new["details"]["max_estimated_session_minutes"] == 46
