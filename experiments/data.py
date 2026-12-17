@@ -210,8 +210,17 @@ class MemoryPlans:
 
 
 class MemoryUsers:
+    def __init__(self):
+        self.constraint_mappings = {}
+
     async def upsert_user_profile(self, user_id, profile_payload):
         return None
+
+    async def get_constraint_mappings(self, user_id):
+        return deepcopy(self.constraint_mappings.get(user_id, {}))
+
+    async def save_constraint_mappings(self, user_id, mappings):
+        self.constraint_mappings[user_id] = deepcopy(mappings)
 
 
 class MemoryEvents:

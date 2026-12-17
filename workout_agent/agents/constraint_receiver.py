@@ -13,7 +13,7 @@ from workout_agent.agents.common import (
     unique_preserve_order,
 )
 from workout_agent.agents.prompts import CONSTRAINT_CATALOG_PROMPT, CONSTRAINT_RECEIVER_PROMPT
-from workout_agent.core.state import AgentState
+from workout_agent.core.state import AgentState, append_error
 from workout_agent.models.domain import ConstraintProfile, MedicalConstraint
 
 KB_LIST_LIMIT = 200
@@ -102,28 +102,54 @@ def _catalog_entry(record: dict) -> dict:
 
 
 def _accept_catalog_mapping(
-    output: ConstraintCatalogOutput | None,
-    raw_terms: list[str],
+    output: ConstraintCatalogOutput,
+    terms: list[str],
     records_by_id: dict[str, dict],
-) -> tuple[list[dict], set[int], list[str]]:
-    """Keep only ids that exist; return their records, mapped term indexes, rejected ids."""
+) -> tuple[dict[str, list[str]], list[str]]:
+    """Keep only ids that exist; return term -> accepted ids (every term) and rejected ids."""
 
-    accepted: list[dict] = []
-    mapped: set[int] = set()
+    accepted: dict[str, list[str]] = {term: [] for term in terms}
     rejected: list[str] = []
-    for item in output.mappings if output else []:
-        if not 0 <= item.index < len(raw_terms):
+    for item in output.mappings:
+        if not 0 <= item.index < len(terms):
             rejected.extend(item.record_ids)
             continue
         for record_id in item.record_ids:
-            record = records_by_id.get(record_id)
-            if record is None:
+            if record_id not in records_by_id:
                 rejected.append(record_id)
-                continue
-            mapped.add(item.index)
-            if record not in accepted:
-                accepted.append(record)
-    return accepted, mapped, unique_preserve_order(rejected)
+            elif record_id not in accepted[terms[item.index]]:
+                accepted[terms[item.index]].append(record_id)
+    return accepted, unique_preserve_order(rejected)
+
+
+async def _stored_mappings(state: AgentState, agent: str) -> dict[str, list[str]]:
+    """The user's earlier successful mappings: limitation text -> record ids."""
+
+    profile = state["user_profile"]
+    if profile is None or not profile.user_id:
+        return {}
+    try:
+        return await state["runtime"]["user_repository"].get_constraint_mappings(profile.user_id)
+    except Exception as exc:
+        append_error(
+            state, agent=agent, message="Stored constraint mappings could not be loaded",
+            details=str(exc),
+        )
+        return {}
+
+
+async def _store_mappings(state: AgentState, agent: str, mappings: dict[str, list[str]]) -> None:
+    profile = state["user_profile"]
+    if profile is None or not profile.user_id:
+        return
+    try:
+        await state["runtime"]["user_repository"].save_constraint_mappings(
+            profile.user_id, mappings
+        )
+    except Exception as exc:
+        append_error(
+            state, agent=agent, message="Constraint mappings could not be stored", details=str(exc)
+        )
 
 
 def _expand_lookup_terms(terms: list[str]) -> list[str]:
@@ -300,18 +326,23 @@ async def run(state: AgentState) -> AgentState:
     normalization_output: ConstraintNormalizationOutput | None = None
     catalog_output: ConstraintCatalogOutput | None = None
     records_by_id: dict[str, dict] = {}
-    if raw_terms and mapping == "catalog":
+    # Catalog mode maps each limitation text once and stores the result with the user. Later
+    # plans reuse it and send only new text; a failed call keeps the stored conditions.
+    stored = await _stored_mappings(state, agent) if mapping == "catalog" else {}
+    new_terms = [term for term in raw_terms if term not in stored]
+    if (raw_terms or stored) and mapping == "catalog":
         records_by_id = {
             record["condition_id"]: record
             for record in await repository.list_constraints(limit=KB_LIST_LIMIT)
         }
+    if new_terms and mapping == "catalog":
         catalog_output = await call_structured_llm(
             state,
             agent=agent,
             system_prompt=CONSTRAINT_CATALOG_PROMPT,
             payload={
                 "limitations": [
-                    {"index": index, "text": term} for index, term in enumerate(raw_terms)
+                    {"index": index, "text": term} for index, term in enumerate(new_terms)
                 ],
                 "knowledge_base": [_catalog_entry(record) for record in records_by_id.values()],
             },
@@ -336,9 +367,18 @@ async def run(state: AgentState) -> AgentState:
     # The exact name/alias match always runs: it is the whole answer in exact mode and the
     # deterministic floor in catalog mode (model off, failed, or silent on a limitation).
     matched_records = await repository.find_by_aliases_or_names(lookup_terms)
-    catalog_records, model_mapped, rejected_ids = _accept_catalog_mapping(
-        catalog_output, raw_terms, records_by_id
+    rejected_ids: list[str] = []
+    if catalog_output is not None:
+        accepted, rejected_ids = _accept_catalog_mapping(catalog_output, new_terms, records_by_id)
+        stored = {**stored, **accepted}
+        await _store_mappings(state, agent, stored)
+    # Every stored condition counts, also for text no longer in the request: never dropped.
+    stored_ids = unique_preserve_order([i for ids in stored.values() for i in ids])
+    catalog_records = [records_by_id[i] for i in stored_ids if i in records_by_id]
+    rejected_ids = unique_preserve_order(
+        rejected_ids + [i for i in stored_ids if i not in records_by_id]
     )
+    model_mapped = {index for index, term in enumerate(raw_terms) if stored.get(term)}
     matched_ids = {record["condition_id"] for record in matched_records}
     matched_records = [
         *matched_records,
@@ -422,7 +462,11 @@ async def run(state: AgentState) -> AgentState:
             "resolved_constraints": len(resolved_constraints),
             "unresolved_constraints": len(state["plan_context"].get("unresolved_constraints", [])),
             **(
-                {"model_mapped_constraints": len(model_mapped), "rejected_ids": len(rejected_ids)}
+                {
+                    "model_mapped_constraints": len(model_mapped),
+                    "rejected_ids": len(rejected_ids),
+                    "reused_mappings": len(raw_terms) - len(new_terms),
+                }
                 if mapping == "catalog"
                 else {}
             ),

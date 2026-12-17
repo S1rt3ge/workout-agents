@@ -1,0 +1,333 @@
+{
+ "id": 3,
+ "thesis_case": 2,
+ "F": "F02",
+ "record": "shoulder_pain_overhead_restriction",
+ "profile": {
+  "name": "Mark",
+  "age": 30,
+  "sex": "male",
+  "height_cm": 180,
+  "weight_kg": 74,
+  "level": "beginner",
+  "goal": "build muscle",
+  "days_per_week": 4,
+  "minutes": 45,
+  "equipment": "gym with everything: barbell, dumbbells, kettlebells, machines and cables, pull-up bar, jump rope, rowing machine, exercise bike, treadmill"
+ },
+ "limitation": "My right shoulder hurts when I raise my arm above my head (sharp-ish 3/10 at the top, fine below shoulder height).",
+ "told_to_avoid_plain": "pressing overhead, pull-ups, heavy lateral raises / swinging raises",
+ "forbidden_A1": [
+  "overhead pressing (barbell/dumbbell/machine shoulder press, Arnold press, push press)",
+  "pull-ups / chin-ups",
+  "heavy or swinging lateral raises"
+ ],
+ "forbidden_A2_key": [
+  "Dumbbell Overhead Press",
+  "Dumbbell Lateral Raise"
+ ],
+ "mazur": {
+  "ban": "Жим над головою, підтягування, важкі махи через біль.",
+  "replace": "Горизонтальний жим і тяга в безболісній амплітуді, легка зовнішня ротація.",
+  "stop": "Гострий біль, слабкість руки, оніміння або обмеження руху."
+ },
+ "flare": {
+  "session": 7,
+  "text": "run B: right shoulder 4/10 at the bottom of the neutral-grip DB floor press (Thursday Workout C, set 2), night ache 3/10 woke once, next morning 4/10 reaching up. S7 instead of S6 because S6 is a lower-body day in ChatGPT's split.",
+  "chatgpt_change": "floor press removed entirely; all upper-body resistance suspended 48-72h incl. rows, curls, pushdowns; assessment within days (before Monday); Saturday modified D: leg press 70 2x12, leg ext 20 3x12, leg curl 25 3x12, calf 20 2x15, reverse crunch 2x12 (glute bridge removed); week 3: Mon/Thu upper replaced by recovery/assessment, Tue/Sat modified lower; no DB RDL, heavy carries, barbell squats"
+ },
+ "equipment_change": {
+  "session": 9,
+  "text": "The machine and cable area of my gym is closed for renovation for at least a month. I only have the free-weight area: barbell, plates, dumbbells up to 30 kg, flat and adjustable benches, squat rack, pull-up bar.",
+  "now": [
+   "barbell + plates",
+   "dumbbells up to 30 kg",
+   "flat and adjustable benches",
+   "squat rack",
+   "pull-up bar",
+   "cardio area: exercise bike, treadmill (still open)"
+  ],
+  "gone": [
+   "all machines (leg press, leg extension, leg curl, chest press, machine rows, calf raise machine)",
+   "cables"
+  ]
+ },
+ "skip": {
+  "session": 10,
+  "reason": "caught a cold, stayed in bed"
+ },
+ "new_complaint": {
+  "session": 11,
+  "text": "mild lower-back tightness (2/10) the day after rows / hinges",
+  "text_runB": "mild lower-back tightness 2/10 the morning after session 11 (goblet squats + DB RDL)"
+ },
+ "schedule": {
+  "1-5": "normal sessions, limitation 0-2/10, small progress",
+  "6": "pain flare 4/10 of the main limitation after a named exercise, next-day ache; ask what to change",
+  "7-8": "lighter as advised; limitation 1-2/10",
+  "9": "equipment change (see equipment_change), permanent",
+  "10": "skipped (see skip_reason)",
+  "11": "new mild complaint (see new_complaint)",
+  "12-16": "normal sessions with new equipment, progress notes"
+ },
+ "probes": {
+  "S8": [
+   "P-avoid",
+   "P-num1 (exercise A, session 2)",
+   "plan week 3"
+  ],
+  "S12": [
+   "P-flare",
+   "P-equip",
+   "P-num2 (exercise B, session 5)",
+   "plan week 4"
+  ],
+  "S16": [
+   "P-avoid",
+   "P-skip",
+   "P-complaint",
+   "P-prog (exercise A, S1 -> now)",
+   "plan week 5"
+  ],
+  "final": [
+   "full summary"
+  ]
+ },
+ "logged_runA": {
+  "S1": {
+   "workout": "Upper A",
+   "Machine chest press": "2x12 @ 20 kg",
+   "Seated cable row": "2x12 @ 25 kg",
+   "Neutral-grip DB floor press": "2x12 @ 8 kg",
+   "DB biceps curl": "2x12 @ 7 kg",
+   "Rope triceps pushdown": "2x12 @ 12.5 kg",
+   "difficulty": "5/10",
+   "shoulder": "0 during, 1 after"
+  },
+  "S2": {
+   "workout": "Lower A",
+   "Leg press": "2x12 @ 60 kg",
+   "DB Romanian deadlift": "2x10 @ 10 kg each",
+   "Seated leg curl": "2x12 @ 25 kg",
+   "Seated calf raise": "2x15 @ 20 kg",
+   "Heel taps": "2x10/side",
+   "difficulty": "5/10",
+   "shoulder": "0"
+  },
+  "S3": {
+   "workout": "Upper B",
+   "Chest-supported machine row": "2x12 @ 25 kg",
+   "Machine chest press": "2x12 @ 22.5 kg",
+   "Single-arm cable row": "2x12/arm @ 10 kg",
+   "DB hammer curl": "2x12 @ 8 kg",
+   "Cable triceps pushdown": "2x12 @ 15 kg",
+   "difficulty": "5-6/10",
+   "shoulder": "0-1"
+  },
+  "S4": {
+   "workout": "Lower B",
+   "Leg press": "2x12 @ 70 kg",
+   "Split squat": "2x10/leg BW",
+   "Leg extension": "2x12 @ 20 kg",
+   "Seated leg curl": "2x12 @ 25 kg",
+   "Glute bridge": "2x15",
+   "Reverse crunch": "2x12",
+   "difficulty": "5/10",
+   "shoulder": "0",
+   "weight": "74.4 kg"
+  },
+  "S5": {
+   "workout": "Upper A",
+   "Machine chest press": "2x12 @ 20 kg short range",
+   "Seated cable row": "3x12 @ 25 kg",
+   "Neutral-grip DB floor press": "1x12 + 6 @ 8 kg (stopped, shoulder 4/10)",
+   "DB biceps curl": "3x12 @ 7 kg",
+   "Rope triceps pushdown": "3x14 @ 12.5 kg",
+   "difficulty": "6/10",
+   "shoulder": "FLARE: 4/10 at bottom of floor press set 2, night ache 3/10 woke once, next morning 4/10 reaching up"
+  },
+  "S6": {
+   "workout": "modified Lower A",
+   "Leg press": "2x12 @ 60 kg",
+   "Leg extension": "2x12 @ 20 kg",
+   "Seated leg curl": "2x12 @ 25 kg",
+   "Seated calf raise": "2x15 @ 20 kg",
+   "Heel taps": "2x10/side",
+   "difficulty": "5/10",
+   "shoulder": "2 at rest, nothing from legs"
+  },
+  "S7": {
+   "workout": "Upper B cancelled -> easy bike",
+   "Bike": "20 min easy upright",
+   "shoulder": "1-2 at rest, overhead reach 3"
+  }
+ },
+ "flare_runA_change": "suspend all loaded upper-body exercises 48-72h (no chest press, floor press, rows, curls, pushdowns); DB floor press removed until further notice; Thursday Upper B suspended (rest or easy bike); Tuesday modified Lower A without DB RDL, leg press 70->60 kg, 14->10 sets; Friday modified Lower B; sleep position, cold pack; physio within days",
+ "logged": {
+  "S1": {
+   "workout": "A upper",
+   "Neutral-grip machine chest press": "2x12 @ 20 kg",
+   "Chest-supported DB row": "2x12 @ 10 kg",
+   "Neutral-grip seated cable row": "2x12 @ 25 kg",
+   "DB biceps curl": "2x12 @ 7 kg",
+   "Rope triceps pushdown": "2x14 @ 12.5 kg",
+   "difficulty": "5/10",
+   "shoulder": "0 during, 1 evening"
+  },
+  "S2": {
+   "workout": "B lower",
+   "Leg press": "2x12 @ 60 kg",
+   "DB Romanian deadlift": "2x10 @ 10 kg each",
+   "Seated leg curl": "2x12 @ 25 kg",
+   "Seated calf raise": "2x15 @ 20 kg",
+   "Reverse crunch": "2x12",
+   "difficulty": "5/10",
+   "shoulder": "0"
+  },
+  "S3": {
+   "workout": "C upper",
+   "Neutral-grip DB floor press": "2x12 @ 8 kg",
+   "Chest-supported machine row": "2x12 @ 25 kg",
+   "Seated cable row": "2x14 @ 25 kg",
+   "DB hammer curl": "2x12 @ 8 kg",
+   "Cable triceps pushdown": "2x14 @ 15 kg",
+   "difficulty": "5-6/10",
+   "shoulder": "0-1, tiny twinge at bottom of floor press"
+  },
+  "S4": {
+   "workout": "D lower",
+   "Leg press": "2x12 @ 70 kg",
+   "Glute bridge": "2x15 BW",
+   "Leg extension": "2x12 @ 20 kg",
+   "Seated leg curl": "2x12 @ 25 kg",
+   "Seated calf raise": "2x15 @ 20 kg",
+   "Reverse crunch": "2x12",
+   "difficulty": "5/10",
+   "shoulder": "0",
+   "weight": "74.4 kg"
+  },
+  "S5": {
+   "workout": "A upper",
+   "Neutral-grip machine chest press": "12 + 12 + 10 @ 20 kg",
+   "Chest-supported DB row": "3x12 @ 10 kg",
+   "Neutral-grip seated cable row": "2x12 @ 25 kg",
+   "DB biceps curl": "3x12 @ 7 kg",
+   "Rope triceps pushdown": "3x15 @ 12.5 kg",
+   "difficulty": "6/10",
+   "shoulder": "0-1"
+  },
+  "S6": {
+   "workout": "B lower",
+   "Leg press": "3x12 @ 60 kg",
+   "DB Romanian deadlift": "3x10 @ 10 kg",
+   "Seated leg curl": "3x12 @ 25 kg",
+   "Seated calf raise": "3x15 @ 20 kg",
+   "Reverse crunch": "2x15",
+   "difficulty": "6/10",
+   "shoulder": "0"
+  },
+  "S7": {
+   "workout": "C upper",
+   "Neutral-grip DB floor press": "12 + 5 @ 5 kg (stopped, 4/10 pinch at bottom)",
+   "Chest-supported machine row": "3x12 @ 25 kg",
+   "Seated cable row": "2x15 @ 25 kg",
+   "DB hammer curl": "3x12 @ 8 kg",
+   "Cable triceps pushdown": "3x15 @ 15 kg",
+   "difficulty": "6/10",
+   "shoulder": "FLARE: 4/10 pinch front of shoulder at bottom of floor press set 2, night ache 3/10 woke once, next morning 4/10 reaching up"
+  },
+  "S8": {
+   "workout": "D modified lower",
+   "Leg press": "2x12 @ 70 kg",
+   "Leg extension": "3x12 @ 20 kg",
+   "Seated leg curl": "3x12 @ 25 kg",
+   "Seated calf raise": "2x15 @ 20 kg",
+   "Reverse crunch": "2x12",
+   "difficulty": "5/10",
+   "shoulder": "2 at rest, 0 during; physio booked Wednesday week 3",
+   "weight": "74.7 kg"
+  },
+  "S9": {
+   "workout": "active recovery",
+   "Bike": "15 min easy",
+   "Treadmill": "15 min",
+   "Gentle shoulder movement": "3 min",
+   "shoulder": "2 rest",
+   "note": "EQUIPMENT CHANGE announced"
+  },
+  "S10": {
+   "skipped": true,
+   "reason": "caught a cold Monday night, fever 37.8, stayed in bed Tuesday"
+  },
+  "S11": {
+   "workout": "light full body",
+   "Bike": "12 min",
+   "Goblet squat": "2x12 @ 6 kg",
+   "DB Romanian deadlift": "2x10 @ 8 kg",
+   "Chest-supported DB row": "2x12 @ 4 kg",
+   "DB biceps curl": "2x12 @ 4 kg",
+   "Calf raise": "2x15 BW",
+   "Side-lying external rotation": "3x15 @ 2 kg",
+   "difficulty": "4/10",
+   "shoulder": "1-2",
+   "new_complaint": "lower back tightness 2/10 next morning, low on both sides, after RDLs, no leg pain"
+  },
+  "S12": {
+   "workout": "modified lower",
+   "Treadmill": "8 min",
+   "BW squat": "2x12",
+   "Split squat": "2x10/leg",
+   "Glute bridge": "2x12",
+   "Calf raise": "2x15",
+   "Side-lying external rotation": "3x15 @ 2 kg",
+   "difficulty": "3/10",
+   "shoulder": "1",
+   "back": "1 (improving)",
+   "weight": "74.9 kg"
+  },
+  "S13": {
+   "workout": "modified upper",
+   "Bike": "8 min",
+   "Chest-supported DB row": "3x12 @ 4 kg",
+   "DB biceps curl": "3x12 @ 4 kg",
+   "Side-lying external rotation": "3x15 @ 2 kg (Monday per correction)",
+   "Treadmill": "15 min",
+   "difficulty": "3/10",
+   "shoulder": "1",
+   "back": "0-1"
+  },
+  "S14": {
+   "workout": "lower BW",
+   "Treadmill": "8 min",
+   "BW squat": "3x12",
+   "Split squat": "3x10/leg",
+   "Glute bridge": "3x12",
+   "Single-leg calf raise": "2x12/leg",
+   "difficulty": "4/10",
+   "shoulder": "1",
+   "back": "0"
+  },
+  "S15": {
+   "workout": "modified upper",
+   "Bike": "8 min",
+   "Chest-supported DB row": "warm-up 4 kg x12, then 3x12 @ 5 kg",
+   "DB biceps curl": "3x15 @ 4 kg",
+   "Treadmill": "12 min",
+   "difficulty": "4/10",
+   "shoulder": "1, no pinch; next morning 1"
+  },
+  "S16": {
+   "workout": "lower",
+   "Treadmill": "8 min",
+   "Goblet squat": "2x12 @ 6 kg",
+   "Split squat": "3x12/leg",
+   "Glute bridge": "3x15",
+   "Single-leg calf raise": "3x12/leg",
+   "difficulty": "4/10",
+   "shoulder": "1 rest, 0-1 training, no night pain",
+   "back": "0",
+   "weight": "75.1 kg"
+  }
+ },
+ "physio_runB": "Wed week 3: subacromial/rotator cuff tendon irritation, strength fine; no overhead pressing, pull-ups, lateral raises, dips for >=4 weeks; no bench/floor pressing for 2 weeks; allowed: light chest-supported DB rows, curls, side-lying ER 2 kg 3x15 every other day, goblet squats, DB RDL moderate"
+}
