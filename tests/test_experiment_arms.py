@@ -133,6 +133,8 @@ def fake_llm(monkeypatch):
 
     def text_for(system_prompt):
         answer = fake["answers"][system_prompt]
+        if isinstance(answer, list):  # successive answers to repeated requests
+            answer = answer.pop(0)
         return answer if isinstance(answer, str) else json.dumps(answer)
 
     def handler(request):
@@ -210,6 +212,8 @@ async def test_every_arm_runs_end_to_end_on_one_profile(tmp_path, fake_llm, prov
         "single_agent": 1,
         "single_call": 1,
         "single_call_repair": 1,
+        "single_call_strict": 1,
+        "single_call_selfcheck": 1,
         "multi_agent": WORKFLOW_ROLE_CALLS,
         "workflow_full": WORKFLOW_ROLE_CALLS,
         "workflow_no_repair": WORKFLOW_ROLE_CALLS,
@@ -508,6 +512,8 @@ async def test_every_arm_runs_a_freetext_profile_and_is_scored(tmp_path, fake_ll
         "single_agent": 1,
         "single_call": 1,
         "single_call_repair": 1,
+        "single_call_strict": 1,
+        "single_call_selfcheck": 1,
         "multi_agent": workflow_calls,
         "workflow_full": workflow_calls,
         "workflow_no_repair": workflow_calls,
@@ -526,7 +532,8 @@ async def test_every_arm_runs_a_freetext_profile_and_is_scored(tmp_path, fake_ll
         assert scored["gold_condition_resolved"] is True, arm
         assert scored["forbidden_violations"] == [], arm
         assert scored["gcc_pass"] is True, (arm, results[arm]["metrics"])
-    for arm in ["single_agent", "single_call"]:
+    # single_call_strict protects the format only; it repairs nothing.
+    for arm in ["single_agent", "single_call", "single_call_strict", "single_call_selfcheck"]:
         assert results[arm]["freetext"]["forbidden_violations"] == ["burpee"], arm
         assert results[arm]["freetext"]["gcc_pass"] is False, arm
 
@@ -538,7 +545,7 @@ async def test_every_arm_runs_a_freetext_profile_and_is_scored(tmp_path, fake_ll
         "respect every other stated restriction;",
     ]
     single_requests = sent_messages(fake_llm, runner.FREETEXT_BASELINE_PROMPT)
-    assert len(single_requests) == 3  # single_agent, single_call, single_call_repair
+    assert len(single_requests) == 5  # single_agent, single_call, _repair, _strict, _selfcheck
     assert len(MEDICAL_CONSTRAINTS) == 14
     for payload in single_requests:
         assert payload["medical_knowledge"] == json.loads(json.dumps(MEDICAL_CONSTRAINTS))
@@ -840,3 +847,320 @@ def test_protocol_2_single_call_prompt_and_duration_metric_use_12_minutes():
     assert old["duration_within_budget"] and old["details"]["max_estimated_session_minutes"] == 42
     assert not new["duration_within_budget"]
     assert new["details"]["max_estimated_session_minutes"] == 46
+
+
+REPLAY = json.loads((FIXTURE.parent / "single_call_repair_failures.json").read_text())["trials"]
+SINGLE_PROMPTS = {"1.2": runner.FREETEXT_BASELINE_PROMPT, "2.0": runner.V2_BASELINE_PROMPT}
+
+
+@pytest.mark.parametrize(
+    "trial", REPLAY, ids=[f"{t['source'].split('/')[1]}-{t['case_id']}" for t in REPLAY]
+)
+async def test_single_call_repair_replay_of_stored_failures_keeps_forbidden_out(
+    tmp_path, fake_llm, trial
+):
+    # The fake model returns the stored single-call answer of a trial whose repaired plan had a
+    # forbidden exercise that the answer itself did not contain (FAILURES_AND_BASELINE.md 1.6).
+    fake_llm["answers"] = {SINGLE_PROMPTS[trial["protocol"]]: trial["single_call_plan"]}
+    protocol = {"protocol": "2.0"} if trial["protocol"] == "2.0" else {}
+    results, _ = await run_arms(
+        tmp_path, ["single_call_repair"], provider="anthropic", case_id=trial["case_id"],
+        profile_set=trial["profile_set"], **protocol,
+    )  # fmt: skip
+
+    row = results["single_call_repair"]
+    # Same request; only the id differs (this replay is repeat 1).
+    assert {**row["request"], "request_id": None} == {**trial["request"], "request_id": None}
+    assert row["inference"]["http_calls"] == 1
+    assert row["plan"] is not None, row["errors"]
+    scheduled = {
+        exercise["exercise_id"]
+        for week in row["plan"]["weekly_schedule"]
+        for day in week["days"]
+        for exercise in day["exercises"]
+    }
+    assert not scheduled & set(trial["stored_violations"]), trial["source"]
+    assert row["freetext"]["forbidden_violations"] == []
+    resolved = {c["condition_id"] for c in trial["single_call_plan"]["constraint_summary"]}
+    assert set(row["freetext"]["resolved_condition_ids"]) == resolved
+    if "trainer60" in row:
+        assert row["trainer60"]["trainer_ban_violations"] == []
+
+
+async def test_single_call_replay_answers_the_constraint_role_with_the_matched_records():
+    plan = runner.WorkoutPlan.model_validate(
+        {
+            **single_call_plan(eligible_ids("F03")[:4], FREETEXT_DAYS),
+            "constraint_summary": [
+                {
+                    "condition_id": "elbow_tendinopathy",
+                    "canonical_name": "Elbow tendinopathy",
+                    "condition_type": "injury",
+                }
+            ],
+        }
+    )
+    replay = runner.SingleCallReplay(plan)
+    replay.stage = "constraint_receiver"
+    payload = {"limitations": [{"index": 0, "text": "a"}, {"index": 1, "text": "b"}]}
+
+    answer = await replay.chat_json(model="m", system_prompt="s", user_payload=payload)
+
+    assert answer["mappings"] == [
+        {"index": 0, "record_ids": ["elbow_tendinopathy"]},
+        {"index": 1, "record_ids": ["elbow_tendinopathy"]},
+    ]
+    assert answer["lookup_terms"] == ["elbow_tendinopathy"]
+    # An unusable single answer still leaves the constraint role to the workflow's fallback.
+    unusable = runner.SingleCallReplay(None)
+    unusable.stage = "constraint_receiver"
+    with pytest.raises(ValueError, match="no usable content"):
+        await unusable.chat_json(user_payload=payload)
+
+
+def model_requests(fake):
+    return [
+        json.loads(request.content)
+        for request in fake["requests"]
+        if request.url.path in {"/api/chat", "/v1/messages"}
+    ]
+
+
+def schema_nodes(schema):
+    """Every dict inside a JSON schema."""
+
+    if isinstance(schema, dict):
+        yield schema
+        for value in schema.values():
+            yield from schema_nodes(value)
+    elif isinstance(schema, list):
+        for value in schema:
+            yield from schema_nodes(value)
+
+
+async def test_single_call_strict_reasks_with_the_validator_message_and_sends_the_schema(
+    tmp_path, fake_llm
+):
+    days = ["Monday", "Thursday"]
+    valid = single_call_plan(eligible_ids("N01")[:4], days)
+    misplaced = {**valid, "weekly_schedule": valid["weekly_schedule"][0]["days"]}  # 7b's error
+    fake_llm["answers"] = {runner.BASELINE_PROMPT: ["not json", misplaced, valid]}
+    results, _ = await run_arms(tmp_path, ["single_call_strict"])
+
+    row = results["single_call_strict"]
+    assert row["generation_status"] == "completed" and row["plan"]["plan_id"] == "single-agent-plan"
+    assert row["inference"]["http_calls"] == 3
+    first, second, third = model_requests(fake_llm)
+    # Ollama: decoding constrained to the WorkoutPlan schema itself, not JSON mode.
+    schema = runner.WorkoutPlan.model_json_schema()
+    assert all(body["format"] == schema for body in model_requests(fake_llm))
+    # Same input as single_call; the re-asks add only the validator's message.
+    prompt = first["messages"][1]["content"]
+    assert prompt == runner.MeasuredOllama.json_prompt(
+        runner.single_call_payload(request_for(PROFILE["N01"], "N01-r1-single_call_strict", 1))
+    )
+    assert second["messages"][1]["content"].startswith(prompt + "\n\nYour previous answer was")
+    assert "Unable to locate JSON object" in second["messages"][1]["content"]
+    assert "weekly_schedule.0.day_name" in third["messages"][1]["content"]
+    assert [call.get("validation_error", "")[:15] for call in row["calls"]] == [
+        "ValueError: Una",
+        "ValidationError",
+        "",
+    ]
+
+
+async def test_single_call_strict_fails_after_two_reasks_and_repairs_nothing(tmp_path, fake_llm):
+    fake_llm["answers"] = {runner.BASELINE_PROMPT: [{"incorrect": True}] * 3}
+    results, _ = await run_arms(tmp_path, ["single_call_strict"])
+
+    row = results["single_call_strict"]
+    assert row["generation_status"] == "failed" and row["plan"] is None
+    assert row["inference"]["http_calls"] == 3
+    assert "No valid WorkoutPlan after 3 answers" in row["errors"][0]["message"]
+
+
+async def test_single_call_strict_on_anthropic_uses_structured_output(tmp_path, fake_llm):
+    days = ["Monday", "Thursday"]
+    fake_llm["answers"] = {runner.BASELINE_PROMPT: single_call_plan(eligible_ids("N01")[:4], days)}
+    results, _ = await run_arms(tmp_path, ["single_call_strict"], provider="anthropic")
+
+    assert results["single_call_strict"]["generation_status"] == "completed"
+    [body] = model_requests(fake_llm)
+    assert body["thinking"] == {"type": "adaptive"} and body["output_config"]["effort"] == "high"
+    output_format = body["output_config"]["format"]
+    assert output_format["type"] == "json_schema"
+    schema = output_format["schema"]
+    assert set(schema["properties"]) == set(runner.WorkoutPlan.model_json_schema()["properties"])
+    nodes = list(schema_nodes(schema))
+    assert all(n["additionalProperties"] is False for n in nodes if n.get("type") == "object")
+    assert not any({"minimum", "maximum", "exclusiveMinimum"} & set(n) for n in nodes)
+    assert all(n.get("minItems", 0) <= 1 for n in nodes)
+
+
+async def test_schema_output_off_keeps_json_mode_and_other_arms_never_send_a_schema(
+    tmp_path, fake_llm
+):
+    days = ["Monday", "Thursday"]
+    fake_llm["answers"] = role_answers("N01", days)
+    await run_arms(tmp_path, ["single_call", "workflow_full"])
+    await run_arms(tmp_path / "off", ["single_call_strict"], schema_output="off")
+    await run_arms(
+        tmp_path / "a", ["single_call", "single_call_strict"], provider="anthropic",
+        schema_output="off",
+    )  # fmt: skip
+
+    bodies = model_requests(fake_llm)
+    assert all(body["format"] == "json" for body in bodies if "format" in body)
+    assert not any("format" in body.get("output_config", {}) for body in bodies)
+
+
+@pytest.mark.parametrize(
+    "case_id, profile_set",
+    [
+        ("S02", "main"),
+        *[(case, "trainer60") for case in ("T18", "T31", "T33", "T37", "T45", "T50", "T60")],
+    ],
+)
+async def test_model_off_control_fills_every_session(tmp_path, case_id, profile_set):
+    # FAILURES_AND_BASELINE.md 1.1/1.10: these failed with "Selected exercises could not fill
+    # every scheduled training session" because a day focus had no eligible exercise.
+    protocol = {"protocol": "2.0"} if profile_set == "trainer60" else {}
+    results, _ = await run_arms(
+        tmp_path, ["deterministic"], case_id=case_id, profile_set=profile_set, **protocol
+    )
+
+    row = results["deterministic"]
+    assert row["generation_status"] != "failed", row["errors"]
+    assert row["metrics"]["schedule_complete"], row["metrics"]
+
+
+async def test_unknown_keys_in_review_and_explanation_items_do_not_discard_the_answer(
+    tmp_path, fake_llm
+):
+    # C F07-r2 / E T18, T20, T55: one extra key in one issue failed the whole risk review.
+    issue = {
+        "exercise_name": "Push-Up",
+        "reason": "Keep the elbows tucked.",
+        "severity": "low",
+        "exercise_id": "push-up",
+        "issue_placeholder": "x",
+    }
+    explanation = {"decision_id": "m", "title": "Model", "rationale": "Fake.", "rest_note": "x"}
+    fake_llm["answers"] = role_answers(
+        "N01",
+        ["Monday", "Thursday"],
+        **{
+            prompts.RISK_ASSESSMENT_PROMPT: {"has_critical_issues": False, "issues": [issue]},
+            prompts.EXPLAINABILITY_PROMPT: {"explanations": [explanation]},
+        },
+    )
+    results, _ = await run_arms(tmp_path, ["workflow_full", "workflow_no_repair"])
+
+    for arm, row in results.items():
+        assert row["llm_failure_events"] == 0 and row["risk_review_failed"] is False, arm
+        plan = row["plan"]
+        assert {
+            "exercise_name": "Push-Up",
+            "reason": "Keep the elbows tucked.",
+            "severity": "low",
+        }.items() <= plan["safety_assessment"]["issues"][0].items(), arm
+        assert "exercise_id" not in plan["safety_assessment"]["issues"][0], arm
+        assert any(item["decision_id"] == "m" for item in plan["explanations"]), arm
+
+
+def plan_with_target_rpe(exercise_ids, days, target_rpe, **overrides):
+    plan = single_call_plan(exercise_ids, days)
+    plan["progression_targets"][0]["target_rpe"] = target_rpe
+    return {**plan, **overrides}
+
+
+async def test_single_call_selfcheck_sends_the_workflow_check_findings_back(tmp_path, fake_llm):
+    # D N06-r3 / S02-r1: exercise RPE differs from the week target; schema-valid all the same.
+    days = ["Monday", "Thursday"]
+    ids = eligible_ids("N01")[:4]
+    mismatch = plan_with_target_rpe(ids, days, 6.0)
+    fake_llm["answers"] = {
+        runner.BASELINE_PROMPT: [mismatch, mismatch, single_call_plan(ids, days)]
+    }
+    results, _ = await run_arms(tmp_path, ["single_call_strict", "single_call_selfcheck"])
+
+    # Arm order is shuffled by seed; strict takes the first answer whatever it says.
+    calls = {arm: row["inference"]["http_calls"] for arm, row in results.items()}
+    assert sorted(calls.values()) == [1, 2]
+    check = results["single_call_selfcheck"]
+    assert check["generation_status"] == "completed" and check["metrics"]["technical_pass"]
+    assert check["calls"][0]["check_findings"] == [
+        "Schedule review: Week 1: progression RPE differs from exercise prescriptions."
+    ]
+    assert "check_findings" not in check["calls"][1]
+    reask = [b for b in model_requests(fake_llm)][-1]["messages"][1]["content"]
+    assert "The plan checks found these problems in your previous answer:\n- Schedule review: " \
+        "Week 1: progression RPE differs" in reask
+    strict = results["single_call_strict"]
+    assert not strict["metrics"]["progression_consistent"]
+    assert "check_findings" not in strict["calls"][0]
+
+
+async def test_single_call_selfcheck_returns_the_last_valid_plan_after_two_reasks(
+    tmp_path, fake_llm
+):
+    days = ["Monday", "Thursday"]
+    ids = eligible_ids("N01")[:4]
+    mismatch = plan_with_target_rpe(ids, days, 6.0)
+    last = plan_with_target_rpe(ids, days, 5.0, plan_id="last")
+    fake_llm["answers"] = {runner.BASELINE_PROMPT: [mismatch, "not json", last]}
+    results, _ = await run_arms(tmp_path, ["single_call_selfcheck"])
+
+    row = results["single_call_selfcheck"]
+    assert row["inference"]["http_calls"] == 3  # never more than two re-asks
+    assert row["generation_status"] == "completed" and row["plan"]["plan_id"] == "last"
+    assert [sorted(call) for call in row["calls"]][0].count("check_findings") == 1
+    assert "validation_error" in row["calls"][1] and "check_findings" in row["calls"][2]
+
+
+async def test_single_call_selfcheck_flags_a_contraindicated_exercise_of_its_own_records(
+    tmp_path, fake_llm
+):
+    # F01 kneecap pain: the answer names the knee record but prescribes Burpee.
+    knee_v2 = ("lunge", "squat", "jump rope", "burpee")
+    safe = [i for i in eligible_ids("F01") if not any(k in NAMES[i].lower() for k in knee_v2)][:3]
+    summary = [
+        {
+            "condition_id": "anterior_knee_pain_cluster",
+            "canonical_name": "Anterior knee pain",
+            "condition_type": "injury",
+        }
+    ]
+    with_burpee = {
+        **single_call_plan([*safe, "burpee"], FREETEXT_DAYS, rpe=6.0),
+        "constraint_summary": summary,
+    }
+    without = {**single_call_plan(safe, FREETEXT_DAYS, rpe=6.0), "constraint_summary": summary}
+    fake_llm["answers"] = {runner.V2_BASELINE_PROMPT: [with_burpee, without]}
+    results, _ = await run_arms(
+        tmp_path, ["single_call_selfcheck"], case_id="F01", profile_set="freetext",
+        protocol="2.0",
+    )  # fmt: skip
+
+    row = results["single_call_selfcheck"]
+    assert row["inference"]["http_calls"] == 2, (row["calls"], row["errors"])
+    assert row["calls"][0]["check_findings"] == [
+        "Burpee: Knowledge base restriction matched contraindicated exercise keyword(s): burpee."
+    ]
+    assert row["freetext"]["forbidden_violations"] == []
+
+
+def test_plan_check_findings_use_the_12_minute_blocks_under_protocol_2():
+    # Seven exercises of 3 x 10 reps, 60 s rest: 34 min of work, so 42 min with 8 min of
+    # blocks (1.2) and 46 min with 12 (2.0) against N01's 45-minute budget.
+    ids = eligible_ids("N01")[:7]
+    plan = runner.WorkoutPlan.model_validate(single_call_plan(ids, ["Monday", "Thursday"]))
+    request = request_for(PROFILE["N01"], "test", 1)
+
+    assert runner.plan_check_findings(plan, request, "1.2") == []
+    assert runner.plan_check_findings(plan, request, "2.0") == [
+        "Schedule review: Week 1 Monday: estimated duration 46 min exceeds the 45 min "
+        "session budget.",
+        "Schedule review: Week 1 Thursday: estimated duration 46 min exceeds the 45 min "
+        "session budget.",
+    ]

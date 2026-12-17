@@ -31,6 +31,7 @@ from experiments.data import (
     KNOWLEDGE_BASES,
     PROFILES,
     baseline_knowledge,
+    matching_conditions,
     request_for,
     runtime,
 )
@@ -40,13 +41,18 @@ from experiments.metrics_freetext import score_freetext, score_trainer60
 from experiments.report import write_report
 from experiments.trainer60 import TRAINER60_PROFILES, TRAINER60_SHA256
 from workout_agent.agents.common import unique_preserve_order
+from workout_agent.agents.planning_rules import COOL_DOWN_BLOCK, WARM_UP_BLOCK
+from workout_agent.agents.risk_assessment import (
+    _rule_based_safety_scan,
+    planning_consistency_issues,
+)
 from workout_agent.core.config import (
     ANTHROPIC_BASE_URL,
     ANTHROPIC_EFFORT,
     ANTHROPIC_MODEL,
     ANTHROPIC_VERSION,
 )
-from workout_agent.models.domain import WorkoutPlan
+from workout_agent.models.domain import MedicalConstraint, WorkoutPlan
 from workout_agent.services.anthropic_client import (
     ANTHROPIC_MESSAGES_PATH,
     anthropic_api_key,
@@ -65,6 +71,8 @@ ARMS = [
     "single_agent",
     "single_call",
     "single_call_repair",
+    "single_call_strict",
+    "single_call_selfcheck",
     "workflow_no_repair",
     "workflow_full",
 ]
@@ -157,25 +165,148 @@ def single_call_prompt(freetext, kb_version="1.2"):
     return FREETEXT_BASELINE_PROMPT if freetext else BASELINE_PROMPT
 
 
-async def single_agent(client, request, model, freetext=False, kb_version="1.2"):
-    # No successful fallback plan on HTTP, JSON, or schema failure. Both arms permit
-    # the same three syntax attempts per stage, using compact JSON serialization.
+def single_call_payload(request, freetext=False, kb_version="1.2"):
+    """The single role's input: request, eligible catalogue, medical records and schema."""
+
     knowledge_base = KNOWLEDGE_BASES[kb_version]
     knowledge = baseline_knowledge(request, knowledge_base)
     if freetext or kb_version == "2.0":
         # exp2 (student decision 2): the whole medical KB, not only exact-alias matches.
         knowledge["medical_knowledge"] = knowledge_base
+    return {
+        "request": request.model_dump(mode="json"),
+        **knowledge,
+        "output_schema": WorkoutPlan.model_json_schema(),
+    }
+
+
+async def single_agent(client, request, model, freetext=False, kb_version="1.2"):
+    # No successful fallback plan on HTTP, JSON, or schema failure. Both arms permit
+    # the same three syntax attempts per stage, using compact JSON serialization.
     output = await client.chat_json(
         model=model,
         system_prompt=single_call_prompt(freetext, kb_version),
-        user_payload={
-            "request": request.model_dump(mode="json"),
-            **knowledge,
-            "output_schema": WorkoutPlan.model_json_schema(),
-        },
+        user_payload=single_call_payload(request, freetext, kb_version),
     )
     # Explicit validation ensures malformed baseline output is a failed trial.
     return WorkoutPlan.model_validate(output).model_dump(mode="json")
+
+
+STRICT_SCHEMA_RETRIES = 2
+VALIDATION_FEEDBACK_CHARS = 4000
+
+
+def plan_check_findings(plan, request, kb_version="1.2"):
+    """What the workflow's own code checks find in a single-call plan (single_call_selfcheck).
+
+    Sent back, as "<exercise or Schedule review>: <reason>" lines:
+    - critical findings of the risk role's rule scan (_rule_based_safety_scan): a prescribed
+      exercise matches a contraindicated keyword of a record that applies;
+    - every finding of planning_consistency_issues: exactly the requested numbered weeks, the
+      requested number of distinct training days, recognised full weekday names, no empty
+      session, estimated duration within the session budget, declared recovery hours against
+      the calendar, one progression target per week, set-count ratio and target RPE against
+      the prescriptions.
+    Records that apply: the request's exact name/alias matches (the workflow's deterministic
+    floor) plus the records in the plan's own constraint_summary (its mapping). Under protocol
+    2.0 the check adds the workflow's 7 + 5 min blocks to each day, as the workflow does to its
+    own days. Not sent: the reported-duration check (the workflow writes its own durations and
+    the single call is not asked for exact ones), high-severity scan findings and
+    constraint_review_issues; the workflow uses those for the plan status, not for a retry.
+    The experiment's scoring code (experiments.metrics*) is not used.
+    """
+
+    knowledge_base = KNOWLEDGE_BASES[kb_version]
+    named = {constraint.condition_id for constraint in plan.constraint_summary}
+    matched, _ = matching_conditions(request, knowledge_base)
+    records = [
+        *matched,
+        *(row for row in knowledge_base if row["condition_id"] in named and row not in matched),
+    ]
+    blocks = (
+        {"warm_up": WARM_UP_BLOCK, "cool_down": COOL_DOWN_BLOCK} if kb_version == "2.0" else {}
+    )
+    weeks = [
+        week.model_copy(
+            update={
+                "days": [
+                    day.model_copy(update={"estimated_duration_minutes": None, **blocks})
+                    for day in week.days
+                ]
+            }
+        )
+        for week in plan.weekly_schedule
+    ]
+    state = {
+        "user_profile": request.user_profile,
+        "requested_weeks": request.weeks,
+        "weekly_schedule": weeks,
+        "progression_targets": plan.progression_targets,
+        "resolved_constraints": [MedicalConstraint.model_validate(row) for row in records],
+    }
+    issues = [
+        *(issue for issue in _rule_based_safety_scan(state) if issue.severity == "critical"),
+        *planning_consistency_issues(state),
+    ]
+    return unique_preserve_order([f"{issue.exercise_name}: {issue.reason}" for issue in issues])
+
+
+async def single_call_strict(
+    client,
+    request,
+    model,
+    freetext=False,
+    kb_version="1.2",
+    schema_output=True,
+    self_check=False,
+):
+    """single_call with format protection and nothing else: no repair, no plan builder.
+
+    Same prompt and input as single_call. Decoding is constrained to the WorkoutPlan schema
+    (Ollama format, Anthropic structured output) unless schema_output is off, and an answer
+    that is not valid JSON or fails validation is re-asked with the validator's message, at
+    most STRICT_SCHEMA_RETRIES times. Transport errors are retried by the client.
+
+    self_check (arm single_call_selfcheck) also re-asks a schema-valid plan with the findings
+    of plan_check_findings, within the same STRICT_SCHEMA_RETRIES re-asks (the workflow's
+    max_risk_retries is 2 too). After the last answer the last schema-valid plan is returned,
+    findings or not; nothing in it is changed by code.
+    """
+
+    prompt = client.json_prompt(single_call_payload(request, freetext, kb_version))
+    schema = WorkoutPlan.model_json_schema() if schema_output else None
+    feedback = ""
+    plan = None
+    for _ in range(STRICT_SCHEMA_RETRIES + 1):
+        raw = await client.chat(
+            model=model,
+            system_prompt=single_call_prompt(freetext, kb_version),
+            user_prompt=prompt + feedback,
+            response_schema=schema,
+        )
+        try:
+            candidate = WorkoutPlan.model_validate(client._parse_json_from_text(raw))
+        except ValueError as exc:  # JSON syntax and Pydantic validation errors
+            error = f"{type(exc).__name__}: {exc}"[:VALIDATION_FEEDBACK_CHARS]
+            client.calls[-1]["validation_error"] = error
+            feedback = (
+                "\n\nYour previous answer was rejected by the validator:\n"
+                f"{error}\nReturn the complete corrected WorkoutPlan JSON object."
+            )
+            continue
+        plan = candidate
+        findings = plan_check_findings(plan, request, kb_version) if self_check else []
+        if not findings:
+            return plan.model_dump(mode="json")
+        client.calls[-1]["check_findings"] = findings
+        feedback = (
+            "\n\nThe plan checks found these problems in your previous answer:\n"
+            + "\n".join(f"- {finding}" for finding in findings)
+            + "\nReturn the complete corrected WorkoutPlan JSON object."
+        )
+    if plan is not None:
+        return plan.model_dump(mode="json")
+    raise ValueError(f"No valid WorkoutPlan after {STRICT_SCHEMA_RETRIES + 1} answers: {error}")
 
 
 class SingleCallReplay:
@@ -186,13 +317,20 @@ class SingleCallReplay:
     progression, status assessment) to the single call's answer. A role the plan says
     nothing about, or every role when the answer was unusable, takes the workflow's
     fallback, as it would after a failed model call.
+
+    The constraint role gets the records of the plan's constraint_summary, so the records the
+    single call matched filter the candidates exactly as the workflow's own mapping does.
     """
 
     def __init__(self, plan: WorkoutPlan | None):
         self.stage = None
         self.answers = {}
+        self.record_ids = None
         if plan is None:
             return
+        self.record_ids = unique_preserve_order(
+            [constraint.condition_id for constraint in plan.constraint_summary]
+        )
         first_week = plan.weekly_schedule[0].days if plan.weekly_schedule else []
         self.answers = {
             "exercise_selector": {
@@ -222,7 +360,19 @@ class SingleCallReplay:
             },
         }
 
-    async def chat_json(self, **_):
+    async def chat_json(self, *, user_payload=None, **_):
+        if self.stage == "constraint_receiver" and self.record_ids is not None:
+            # The answer has no per-limitation mapping, so every limitation gets all its
+            # records (the frozen profile sets have one limitation each). Catalog mapping
+            # (protocol 2.0) reads mappings; exact mapping (1.2) reads lookup_terms.
+            limitations = (user_payload or {}).get("limitations", [])
+            return {
+                "mappings": [
+                    {"index": item["index"], "record_ids": self.record_ids}
+                    for item in limitations
+                ],
+                "lookup_terms": self.record_ids,
+            }
         if self.stage not in self.answers:
             raise ValueError(f"The single-call answer has no usable content for {self.stage}")
         return self.answers[self.stage]
@@ -242,7 +392,6 @@ async def single_call_repair(
         plan = None
         errors.append({"agent": "single_call", "message": f"{type(exc).__name__}: {exc}"})
     replay = SingleCallReplay(plan)
-    # Catalog mapping has no single-call answer to replay, so it takes the exact fallback.
     dependencies = runtime(
         replay, model=model, protocol=kb_version, progression_mode=progression_mode
     )
@@ -257,7 +406,7 @@ class RunAbortedError(RuntimeError):
 
 # Resume compares every run option except those that only pick trials. An option added after
 # the earlier run counts as its default, which is what that run used.
-RESUME_DEFAULTS = {"profile_set": "main", "protocol": "1.2"}
+RESUME_DEFAULTS = {"profile_set": "main", "protocol": "1.2", "schema_output": "on"}
 RESUME_IGNORED = {"output", "resume", "profiles", "arms", "mode"}
 
 
@@ -397,6 +546,17 @@ async def trial(args, profile, repeat, arm, outdir):
     try:
         if arm in SINGLE_CALL_ARMS:
             result["plan"] = await single_agent(client, request, args.model, freetext, kb_version)
+            result["generation_status"] = "completed"
+        elif arm in {"single_call_strict", "single_call_selfcheck"}:
+            result["plan"] = await single_call_strict(
+                client,
+                request,
+                args.model,
+                freetext,
+                kb_version,
+                schema_output=getattr(args, "schema_output", "on") == "on",
+                self_check=arm == "single_call_selfcheck",
+            )
             result["generation_status"] = "completed"
         elif arm == "single_call_repair":
             response, dependencies, single_plan, errors = await single_call_repair(
@@ -696,6 +856,13 @@ def main():
     )
     parser.add_argument(
         "--profiles", help="Comma-separated predefined IDs, e.g. N01,S03, F01 or T01"
+    )
+    parser.add_argument(
+        "--schema-output",
+        choices=["on", "off"],
+        default="on",
+        help="single_call_strict and single_call_selfcheck only: constrain decoding to the plan "
+        "schema (Ollama format, Anthropic structured output); off keeps the re-asks and retries",
     )
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--weeks", type=int, choices=range(1, 25), help="Pilot override; report it")

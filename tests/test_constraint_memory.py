@@ -82,7 +82,9 @@ async def test_f2ru_week3_failed_mapping_keeps_the_stored_shoulder_condition(tmp
         return clients[plan_number]
 
     spec = longchat_g.scenarios()["F2ru"]
-    args = SimpleNamespace(deterministic=False, weeks=4, cap=1.0, reserve=0.0, model="m")
+    args = SimpleNamespace(
+        deterministic=False, weeks=4, cap=1.0, reserve=0.0, model="m", provider="anthropic"
+    )
     await longchat_g.run_scenario(
         "F2ru", spec, args, tmp_path, {"spent": 0.0, "inflight": 0}, client_factory=client_for
     )

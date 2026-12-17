@@ -8,9 +8,12 @@ import time
 from datetime import UTC, datetime
 from pathlib import Path
 
+import httpx
+
 from workout_agent.services.anthropic_client import (
     ANTHROPIC_MESSAGES_PATH,
     anthropic_headers,
+    anthropic_output_schema,
     messages_payload,
     response_text,
 )
@@ -22,6 +25,15 @@ FATAL_STATUSES = {400, 401, 403, 404}
 MAX_TRIES = 5
 RETRY_BASE_SECONDS = 2.0
 MAX_RETRY_WAIT_SECONDS = 300.0
+# No answer at all (network outage, dropped connection, timeout): retried with a longer
+# backoff (5, 10, 20, 40 s), then this call fails and the role takes its fallback, as before.
+# Never retried: an answer that is not valid JSON or fails the schema.
+TRANSIENT_TRANSPORT_ERRORS = (
+    httpx.TimeoutException,
+    httpx.NetworkError,
+    httpx.RemoteProtocolError,
+)
+TRANSPORT_RETRY_BASE_SECONDS = 5.0
 
 
 class ProviderApiError(RuntimeError):
@@ -104,13 +116,17 @@ class MeasuredOllama(OllamaClient):
         self.fatal_error: ProviderApiError | None = None
         self.sleep = asyncio.sleep
 
-    async def chat_json(self, *, model, system_prompt, user_payload, temperature=0.2):
+    @staticmethod
+    def json_prompt(user_payload):
         # Identical compact JSON transport in both arms; semantic payload is unchanged.
-        prompt = (
+        return (
             "Return ONLY valid JSON matching the requested schema. "
             "Do not include markdown fences or commentary.\n\nInput:\n"
             + json.dumps(user_payload, ensure_ascii=True, separators=(",", ":"))
         )
+
+    async def chat_json(self, *, model, system_prompt, user_payload, temperature=0.2):
+        prompt = self.json_prompt(user_payload)
         suffix = (
             "\n\nYou must respond with valid JSON only. No markdown, no explanation. Raw JSON only."
         )
@@ -128,13 +144,14 @@ class MeasuredOllama(OllamaClient):
                 last_error = exc
         raise ValueError(f"Unable to parse JSON after 3 attempts: {last_error}")
 
-    def _payload(self, model, system_prompt, user_prompt):
+    def _payload(self, model, system_prompt, user_prompt, response_schema=None):
         # Force identical sampling configuration in both arms. Existing workflow stage
         # defaults must not silently override the registered experiment settings.
         return {
             "model": model,
             "stream": False,
-            "format": "json",
+            # A JSON schema here constrains decoding to it (single_call_strict); else JSON mode.
+            "format": response_schema or "json",
             "keep_alive": "30m",
             "messages": [
                 {"role": "system", "content": system_prompt},
@@ -164,10 +181,21 @@ class MeasuredOllama(OllamaClient):
         return result.get("message", {}).get("content", "")
 
     async def _post(self, payload, call):
-        """POST with retries on 429/5xx (honouring retry-after); raise on any error answer."""
+        """POST with retries on 429/5xx (honouring retry-after) and on transport errors;
+        raise on any other error answer."""
 
         for attempt in range(1, MAX_TRIES + 1):
-            response = await self._client.post(self.chat_path, json=payload)
+            try:
+                response = await self._client.post(self.chat_path, json=payload)
+            except TRANSIENT_TRANSPORT_ERRORS as exc:
+                if attempt == MAX_TRIES:
+                    raise
+                wait = min(
+                    TRANSPORT_RETRY_BASE_SECONDS * 2 ** (attempt - 1), MAX_RETRY_WAIT_SECONDS
+                )
+                error = f"{type(exc).__name__}: {exc}"
+                await self._retry(call, {"attempt": attempt, "error": error, "wait_seconds": wait})
+                continue
             call["http_status"] = response.status_code
             if response.is_success:
                 return response
@@ -176,26 +204,32 @@ class MeasuredOllama(OllamaClient):
                 raise_for_api_status(
                     response, fatal=retryable or response.status_code in FATAL_STATUSES
                 )
-            wait = retry_wait_seconds(response, attempt)
-            retry = {
-                "attempt": attempt,
-                "http_status": response.status_code,
-                "api_error": api_error_body(response),
-                "wait_seconds": wait,
-            }
-            call.setdefault("retries", []).append(retry)
-            call["retry_wait_seconds"] = call.get("retry_wait_seconds", 0) + wait
-            append_jsonl(
-                self.raw_path,
-                {"call_index": call["call_index"], "stage": call["stage"], "event": "http_retry"}
-                | retry,
+            await self._retry(
+                call,
+                {
+                    "attempt": attempt,
+                    "http_status": response.status_code,
+                    "api_error": api_error_body(response),
+                    "wait_seconds": retry_wait_seconds(response, attempt),
+                },
             )
-            await self.sleep(wait)
 
-    async def chat(self, *, model, system_prompt, user_prompt, temperature=0.2):
+    async def _retry(self, call, retry):
+        call.setdefault("retries", []).append(retry)
+        call["retry_wait_seconds"] = call.get("retry_wait_seconds", 0) + retry["wait_seconds"]
+        append_jsonl(
+            self.raw_path,
+            {"call_index": call["call_index"], "stage": call["stage"], "event": "http_retry"}
+            | retry,
+        )
+        await self.sleep(retry["wait_seconds"])
+
+    async def chat(
+        self, *, model, system_prompt, user_prompt, temperature=0.2, response_schema=None
+    ):
         if self.fatal_error is not None:
             raise self.fatal_error
-        payload = self._payload(model, system_prompt, user_prompt)
+        payload = self._payload(model, system_prompt, user_prompt, response_schema)
         call = {
             "call_index": len(self.calls) + 1,
             "stage": self.stage,
@@ -264,13 +298,14 @@ class MeasuredAnthropic(MeasuredOllama):
         super().__init__(headers=anthropic_headers(api_key, version), **kwargs)
         self.effort = effort
 
-    def _payload(self, model, system_prompt, user_prompt):
+    def _payload(self, model, system_prompt, user_prompt, response_schema=None):
         return messages_payload(
             model=model,
             system_prompt=system_prompt,
             user_prompt=user_prompt,
             max_tokens=self.num_predict,
             effort=self.effort,
+            output_schema=anthropic_output_schema(response_schema) if response_schema else None,
         )
 
     @staticmethod

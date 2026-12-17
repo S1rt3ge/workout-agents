@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from workout_agent.agents.common import (
     ModelAnswerError,
     call_structured_llm,
+    drop_unknown_keys,
     log_agent_event,
     strict_llm,
     unique_preserve_order,
@@ -22,6 +23,11 @@ class ExplainabilityOutput(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     explanations: list[DecisionExplanation] = Field(default_factory=list)
+
+    @field_validator("explanations", mode="before")
+    @classmethod
+    def _known_explanation_keys(cls, value: object) -> object:
+        return drop_unknown_keys(value, DecisionExplanation)
 
 
 def _fallback_explanations(state: AgentState) -> list[DecisionExplanation]:

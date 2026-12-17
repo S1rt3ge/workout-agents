@@ -166,9 +166,15 @@ def measured(client_class, tmp_path, responses, **extra):
         **extra,
     )
     queue = list(responses)
+
+    def answer(request):
+        item = queue.pop(0)
+        if isinstance(item, Exception):  # a transport failure: no answer at all
+            raise item
+        return item
+
     client._client = httpx.AsyncClient(
-        transport=httpx.MockTransport(lambda request: queue.pop(0)),
-        base_url="https://api.anthropic.com",
+        transport=httpx.MockTransport(answer), base_url="https://api.anthropic.com"
     )
     waits = []
 
@@ -217,6 +223,79 @@ async def test_persistent_5xx_becomes_fatal_after_five_tries(tmp_path):
     with pytest.raises(ProviderApiError):  # no HTTP request after a fatal error
         await client.chat(model="m", system_prompt="s", user_prompt="u")
     assert len(queue) == 1 and len(client.calls) == 1
+
+
+@pytest.mark.parametrize("client_class", [MeasuredOllama, MeasuredAnthropic])
+async def test_transport_errors_are_retried_with_backoff(tmp_path, client_class):
+    # G F2ru week 3: a ConnectError during the mapping call used to fail the call at once.
+    extra = (
+        {"api_key": FAKE_KEY, "version": "2026-10-21", "effort": "high"}
+        if client_class is MeasuredAnthropic
+        else {}
+    )
+    ok = (
+        json.loads(FIXTURE.read_text())
+        if client_class is MeasuredAnthropic
+        else {"message": {"content": '{"primary_goal": "general fitness"}'}}
+    )
+    client, waits, queue = measured(
+        client_class,
+        tmp_path,
+        [
+            httpx.ConnectError("network down"),
+            httpx.ReadError("connection reset"),
+            httpx.ReadTimeout("timed out"),
+            httpx.Response(200, json=ok),
+        ],
+        **extra,
+    )
+    answer = await client.chat_json(model="m", system_prompt="s", user_payload={})
+
+    assert answer["primary_goal"] == "general fitness"
+    assert waits == [5.0, 10.0, 20.0] and queue == []
+    [call] = client.calls
+    assert call["success"] and call["http_status"] == 200
+    assert [retry["error"].split(":")[0] for retry in call["retries"]] == [
+        "ConnectError",
+        "ReadError",
+        "ReadTimeout",
+    ]
+    assert client.summary()["http_retries"] == 3 and client.fatal_error is None
+    logged = [json.loads(line) for line in (tmp_path / "raw.jsonl").read_text().splitlines()]
+    assert [row["event"] for row in logged].count("http_retry") == 3
+
+
+async def test_persistent_transport_error_fails_the_call_but_not_the_run(tmp_path):
+    client, waits, queue = measured(
+        MeasuredOllama, tmp_path, [httpx.ConnectError("network down")] * 6
+    )
+    with pytest.raises(httpx.ConnectError):
+        await client.chat(model="m", system_prompt="s", user_prompt="u")
+    assert len(queue) == 1 and waits == [5.0, 10.0, 20.0, 40.0]
+    assert not client.calls[0]["success"] and client.fatal_error is None
+
+
+@pytest.mark.parametrize(
+    "answer", ["not json at all", '{"weeks": "many"}'], ids=["invalid_json", "schema_error"]
+)
+async def test_invalid_answers_are_not_transport_retried(tmp_path, answer):
+    client, waits, queue = measured(
+        MeasuredOllama,
+        tmp_path,
+        [httpx.Response(200, json={"message": {"content": answer}})] * 3,
+    )
+    if answer.startswith("{"):
+        # Valid JSON: one call, no retry; the schema check is the caller's (role fallback).
+        assert await client.chat_json(model="m", system_prompt="s", user_payload={}) == {
+            "weeks": "many"
+        }
+        assert len(queue) == 2
+    else:
+        # Only the three JSON-syntax attempts that every arm has, never a transport retry.
+        with pytest.raises(ValueError, match="after 3 attempts"):
+            await client.chat_json(model="m", system_prompt="s", user_payload={})
+        assert queue == []
+    assert waits == [] and client.summary()["http_retries"] == 0
 
 
 async def test_ollama_404_is_fatal_with_its_message(tmp_path):

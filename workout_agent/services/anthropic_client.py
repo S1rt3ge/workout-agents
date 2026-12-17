@@ -30,22 +30,64 @@ def anthropic_headers(api_key: str, version: str) -> dict[str, str]:
 
 
 def messages_payload(
-    *, model: str, system_prompt: str, user_prompt: str, max_tokens: int, effort: str
+    *,
+    model: str,
+    system_prompt: str,
+    user_prompt: str,
+    max_tokens: int,
+    effort: str,
+    output_schema: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Messages API body; JSON-only output is requested by the shared chat_json prompt.
 
     API version 2026-10-21 rejects a temperature field and thinking type "enabled"
-    (probed 2026-11-27), so temperature is not settable for this provider.
+    (probed 2026-11-27), so temperature is not settable for this provider. output_schema
+    turns on structured output (output_config.format); forced tool use is not an option
+    because the API refuses a forced tool_choice while thinking is on.
     """
 
+    output_config: dict[str, Any] = {"effort": effort}
+    if output_schema is not None:
+        output_config["format"] = {"type": "json_schema", "schema": output_schema}
     return {
         "model": model,
         "max_tokens": max_tokens,
         "thinking": {"type": "adaptive"},
-        "output_config": {"effort": effort},
+        "output_config": output_config,
         "system": system_prompt,
         "messages": [{"role": "user", "content": user_prompt}],
     }
+
+
+# Structured output accepts a JSON Schema subset: no numeric or string-length bounds, and every
+# object closed (additionalProperties false). The caller still validates against the full model.
+_UNSUPPORTED_SCHEMA_KEYS = {
+    "minimum",
+    "maximum",
+    "exclusiveMinimum",
+    "exclusiveMaximum",
+    "multipleOf",
+    "minLength",
+    "maxLength",
+}
+
+
+def anthropic_output_schema(schema: Any) -> Any:
+    """A copy of a Pydantic JSON schema reduced to what structured output accepts."""
+
+    if isinstance(schema, list):
+        return [anthropic_output_schema(item) for item in schema]
+    if not isinstance(schema, dict):
+        return schema
+    reduced = {
+        key: anthropic_output_schema(value)
+        for key, value in schema.items()
+        if key not in _UNSUPPORTED_SCHEMA_KEYS
+    }
+    if reduced.get("type") == "object":
+        # An open map (plan metadata) becomes an empty object; it is optional in the plan.
+        reduced["additionalProperties"] = False
+    return reduced
 
 
 def response_text(result: dict[str, Any]) -> str:

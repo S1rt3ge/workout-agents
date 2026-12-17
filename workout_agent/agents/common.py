@@ -35,6 +35,23 @@ def constraint_mapping(state: AgentState) -> str:
     return configured or ("catalog" if protocol_version(state) == "2.0" else "exact")
 
 
+def drop_unknown_keys(items: object, model: type[BaseModel]) -> object:
+    """Items of a role answer without keys the model does not define.
+
+    Model answers add keys of their own (exercise_id, reps_note); with extra="forbid" one such
+    key discarded the whole answer. Values of defined keys are still validated.
+    """
+
+    if not isinstance(items, list):
+        return items
+    return [
+        {key: value for key, value in item.items() if key in model.model_fields}
+        if isinstance(item, dict)
+        else item
+        for item in items
+    ]
+
+
 def unique_preserve_order(values: list[str]) -> list[str]:
     """Return de-duplicated list preserving first appearance order."""
 

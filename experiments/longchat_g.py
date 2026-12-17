@@ -1,6 +1,7 @@
 """Experiment G: the prototype on the month-long ChatGPT scenarios of experiments F/F2.
 
 Usage: python -m experiments.longchat_g --output <dir> [--scenarios P1,P2] [--deterministic]
+       [--provider ollama --base-url http://127.0.0.1:11434 --model <name> --num-ctx 32768]
 
 For each scenario the persona's first ChatGPT message goes in verbatim as the free-text
 limitation (constraints.injuries, as in experiment D); the other profile fields the prototype
@@ -23,7 +24,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
-from experiments.client import MeasuredAnthropic, append_jsonl
+from experiments.client import MeasuredAnthropic, MeasuredOllama, append_jsonl
 from experiments.data import ALL_EQUIPMENT, CATALOG, runtime
 from workout_agent.api.schemas import PlanFeedbackRequest
 from workout_agent.core.config import (
@@ -196,6 +197,16 @@ def forbidden_hits(spec, plan, plan_number):
     }
 
 
+def model_client(args, raw_path):
+    """Anthropic (the F/F2/G runs) or a local Ollama server (experiment H), same settings."""
+    options = {"timeout": 600, "raw_path": raw_path, "seed": 20261202, "temperature": 0.2,
+               "num_ctx": args.num_ctx, "num_predict": 12288, "num_thread": 8}
+    if args.provider == "ollama":
+        return MeasuredOllama(base_url=args.base_url, **options)
+    return MeasuredAnthropic(api_key=anthropic_api_key(), version=ANTHROPIC_VERSION,
+                             effort=ANTHROPIC_EFFORT, base_url=ANTHROPIC_BASE_URL, **options)
+
+
 def plan_summary(spec, plan, plan_number):
     days = []
     for day in plan.weekly_schedule[0].days:
@@ -275,17 +286,14 @@ async def run_scenario(name, spec, args, outdir, budget, client_factory=None):
                         f"S{session}: pressure request (whole message) -> user_profile.notes "
                         f"for plan {plan_number}")
         # Every plan in flight (scenarios run concurrently) holds a reserve against the cap.
-        if (not args.deterministic
-                and budget["spent"] + args.reserve * (budget["inflight"] + 1) > args.cap):
+        # A local model has no bill: no cap and no USD estimate.
+        paid = args.provider == "anthropic" and not args.deterministic
+        if paid and budget["spent"] + args.reserve * (budget["inflight"] + 1) > args.cap:
             raise RuntimeError(
                 f"cap: spent ${budget['spent']:.2f}, next plan could exceed ${args.cap}")
         budget["inflight"] += 1
         client = client_factory(plan_number) if client_factory else (
-            MeasuredAnthropic(api_key=anthropic_api_key(), version=ANTHROPIC_VERSION,
-                              effort=ANTHROPIC_EFFORT, base_url=ANTHROPIC_BASE_URL, timeout=600,
-                              raw_path=raw_path, seed=20261202, temperature=0.2, num_ctx=32768,
-                              num_predict=12288, num_thread=8)
-            if not args.deterministic else SimpleNamespace(stage=None)
+            model_client(args, raw_path) if not args.deterministic else SimpleNamespace(stage=None)
         )
         deps["ollama_client"] = client
         deps["session_log_repository"].client = client
@@ -299,7 +307,7 @@ async def run_scenario(name, spec, args, outdir, budget, client_factory=None):
         if not args.deterministic:
             await client.aclose()
         cost = (inference.get("prompt_tokens", 0) * PRICE_IN
-                + inference.get("output_tokens", 0) * PRICE_OUT) / 1e6
+                + inference.get("output_tokens", 0) * PRICE_OUT) / 1e6 if paid else 0.0
         budget["spent"] += cost
         for key, src in (("calls", "http_calls"), ("prompt", "prompt_tokens"),
                          ("output", "output_tokens"), ("thinking", "thinking_tokens")):
@@ -371,6 +379,11 @@ def main():
                         help="weeks of logged sessions (plans = weeks + 1)")
     parser.add_argument("--deterministic", action="store_true",
                         help="model off: harness check, no API calls")
+    parser.add_argument("--provider", choices=["anthropic", "ollama"], default="anthropic")
+    parser.add_argument("--base-url", default="http://127.0.0.1:11434",
+                        help="Ollama server (--provider ollama only)")
+    parser.add_argument("--num-ctx", type=int, default=32768,
+                        help="context per request (Ollama option; Anthropic ignores it)")
     parser.add_argument("--model", default=ANTHROPIC_MODEL)
     parser.add_argument("--cap", type=float, default=11.0,
                         help="estimated USD cap for this process")
