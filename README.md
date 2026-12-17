@@ -280,6 +280,11 @@ constraint receiver has no answer to replay and takes the exact name/alias match
 poetry run python -m experiments.runner --provider anthropic --mode llm --profile-set freetext --protocol 2.0 --arms deterministic,single_call,single_call_repair,workflow_no_repair,workflow_full --weeks 1 --repeats 3 --timeout 600 --num-predict 12288 --output results/exp2-v2-anthropic
 ```
 
+`--profile-set trainer60` runs the 60 written client cases that trainers answer (T01–T60, frozen in
+`experiments/trainer60_profiles.json`): GCC on the author's key, agreement with the trainer's bans and
+"doctor first" decisions, `python -m experiments.report_trainer60 DIR`. Inputs, metrics, uncertain
+mappings and the run command: `experiments/TRAINER60.md`.
+
 Application: `PROTOCOL_VERSION=2.0` (optional `CONSTRAINT_MAPPING=exact|catalog`), and seed the
 knowledge base with the same variable: `PROTOCOL_VERSION=2.0 poetry run python scripts/seed_medical_constraints.py`.
 Seeding 1.2 again restores the 14 records but leaves the four new ones in the collection, so use a

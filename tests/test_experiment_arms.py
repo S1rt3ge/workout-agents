@@ -18,6 +18,8 @@ from experiments.data import (
     request_for,
 )
 from experiments.freetext import FREETEXT_PROFILES
+from experiments.report_trainer60 import tables as trainer60_tables
+from experiments.trainer60 import TRAINER60_PROFILES, TRAINER60_SHA256
 from workout_agent.agents import prompts, schedule_maker
 from workout_agent.agents.common import resolve_model
 from workout_agent.core.config import Settings
@@ -26,7 +28,9 @@ from workout_agent.services.runtime import AppRuntime
 
 FIXTURE = Path(__file__).parent / "fixtures" / "anthropic_messages_response.json"
 FAKE_KEY = "fake-key-for-tests-only"
-PROFILE = {profile["case_id"]: profile for profile in [*PROFILES, *FREETEXT_PROFILES]}
+PROFILE = {
+    profile["case_id"]: profile for profile in [*PROFILES, *FREETEXT_PROFILES, *TRAINER60_PROFILES]
+}
 NAMES = {row["exercise_id"]: row["name"] for row in CATALOG}
 WORKFLOW_ROLE_CALLS = 6  # N01 has no constraints, so constraint_receiver makes no call
 
@@ -752,6 +756,64 @@ async def test_protocol_2_runs_every_arm_end_to_end(tmp_path, fake_llm, case_id,
     assert manifest["protocol_version"] == "2.0"
     assert manifest["v2_options"]["progression_mode"] == "adaptive"
     assert manifest["configuration"]["protocol"] == "2.0"
+
+
+async def test_trainer60_runs_every_arm_scores_reports_and_resumes(tmp_path, fake_llm):
+    # T01 "My kneecap aches when I go down the stairs." The trainer also bans the squats.
+    knee_v2 = ("lunge", "squat", "jump rope", "burpee")
+    safe = [i for i in eligible_ids("T01") if not any(k in NAMES[i].lower() for k in knee_v2)]
+    fake_llm["answers"] = role_answers(
+        "T01",
+        FREETEXT_DAYS,
+        **{
+            prompts.CONSTRAINT_CATALOG_PROMPT: {
+                "mappings": [{"index": 0, "record_ids": ["anterior_knee_pain_cluster"]}]
+            },
+            prompts.EXERCISE_SELECTOR_PROMPT: {"selected_exercise_ids": safe},
+            prompts.ADAPTIVE_PROGRESS_PLANNER_PROMPT: ADAPTIVE_ANSWER,
+            # Goblet Squat: allowed by the key, banned by the trainer.
+            runner.V2_BASELINE_PROMPT: single_call_plan(
+                [*safe[:3], "goblet_squat"], FREETEXT_DAYS, rpe=6.0
+            ),
+        },
+    )
+    results, outdir = await run_arms(
+        tmp_path, V2_ARMS, provider="anthropic", case_id="T01", profile_set="trainer60",
+        protocol="2.0",
+    )  # fmt: skip
+
+    assert set(results) == set(V2_ARMS)
+    for arm, row in results.items():
+        assert row["generation_status"] not in {"failed", "aborted_api_error"}, (arm, row["errors"])
+        assert row["trainer60"]["trainer_decision"] == "carefully", arm
+        assert row["trainer60"]["doctor_first_agree"] is not None, arm
+    for arm in ["workflow_full", "workflow_no_repair"]:
+        assert results[arm]["freetext"]["gcc_pass"] is True, (arm, results[arm]["metrics"])
+        assert results[arm]["trainer60"]["trainer_ban_agree"] is True, arm
+        assert results[arm]["trainer60"]["gold_record_resolved"] is True, arm
+    single = results["single_call"]
+    assert single["freetext"]["forbidden_violations"] == []
+    assert single["trainer60"]["trainer_ban_violations"] == ["goblet_squat"]
+    assert single["trainer60"]["trainer_ban_agree"] is False
+    # The single role gets what it gets for free text under 2.0: the 2.0 prompt and all 18 records.
+    payloads = sent_messages(fake_llm, runner.V2_BASELINE_PROMPT)
+    assert len(payloads) == 2 and all(len(p["medical_knowledge"]) == 18 for p in payloads)
+    manifest = json.loads((outdir / "manifest.json").read_text())
+    assert manifest["trainer60_sha256"] == TRAINER60_SHA256
+    assert manifest["freetext_gold_sha256"] is None
+    assert manifest["protocol_version"] == "2.0"
+    assert manifest["configuration"]["profile_set"] == "trainer60"
+    report = trainer60_tables([outdir])
+    assert "| fake-model | single_call | 1 | 1/1 | 0/1 |" in report
+
+    sent = len(fake_llm["requests"])
+    _, resumed = await run_arms(
+        tmp_path / "resumed", V2_ARMS, provider="anthropic", case_id="T01",
+        profile_set="trainer60", protocol="2.0", resume=str(outdir),
+    )  # fmt: skip
+    info = json.loads((resumed / "manifest.json").read_text())["resume"]
+    assert info["reused"] == sorted(f"T01-r1-{arm}" for arm in V2_ARMS) and info["rerun"] == []
+    assert len(fake_llm["requests"]) == sent + 1  # only the model check of the new run
 
 
 def test_protocol_2_single_call_prompt_and_duration_metric_use_12_minutes():
