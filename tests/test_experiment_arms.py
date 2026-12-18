@@ -23,7 +23,11 @@ from experiments.trainer60 import TRAINER60_PROFILES, TRAINER60_SHA256
 from workout_agent.agents import prompts, schedule_maker
 from workout_agent.agents.common import resolve_model
 from workout_agent.core.config import Settings
-from workout_agent.services.anthropic_client import AnthropicClient, anthropic_api_key
+from workout_agent.services.anthropic_client import (
+    AnthropicClient,
+    anthropic_api_key,
+    anthropic_output_schema,
+)
 from workout_agent.services.runtime import AppRuntime
 
 FIXTURE = Path(__file__).parent / "fixtures" / "anthropic_messages_response.json"
@@ -952,7 +956,7 @@ async def test_single_call_strict_reasks_with_the_validator_message_and_sends_th
     assert row["inference"]["http_calls"] == 3
     first, second, third = model_requests(fake_llm)
     # Ollama: decoding constrained to the WorkoutPlan schema (non-empty schedule), not JSON mode.
-    schema = runner.strict_plan_schema()
+    schema = runner.strict_plan_schema(1)
     assert all(body["format"] == schema for body in model_requests(fake_llm))
     # Same input as single_call; the re-asks add only the validator's message.
     prompt = first["messages"][1]["content"]
@@ -995,6 +999,13 @@ async def test_single_call_strict_on_anthropic_uses_structured_output(tmp_path, 
     assert all(n["additionalProperties"] is False for n in nodes if n.get("type") == "object")
     assert not any({"minimum", "maximum", "exclusiveMinimum"} & set(n) for n in nodes)
     assert all(n.get("minItems", 0) <= 1 for n in nodes)
+
+
+def test_anthropic_output_schema_drops_max_items_and_keeps_min_items_and_pattern():
+    # Structured output: array constraints beyond minItems 0 or 1 are not supported.
+    array = {"type": "array", "items": {"type": "string", "pattern": "^a$"}}
+    reduced = anthropic_output_schema({**array, "minItems": 1, "maxItems": 1})
+    assert reduced == {**array, "minItems": 1}
 
 
 async def test_schema_output_off_keeps_json_mode_and_other_arms_never_send_a_schema(
@@ -1148,7 +1159,10 @@ async def test_strict_schema_requires_a_non_empty_schedule(tmp_path, fake_llm):
             del node["properties"][key]["minItems"]
             if not node["required"]:
                 del node["required"]
+        # Table E.10 H2: no more weeks than requested (run_arms requests 1).
+        assert sent["properties"]["weekly_schedule"].pop("maxItems") == 1
         assert sent == model_schema  # nothing else in the schema changed
+    assert runner.strict_plan_schema(4)["properties"]["weekly_schedule"]["maxItems"] == 4
     # The validator is unchanged: an empty plan still validates; only the decoding is stricter.
     empty = {"plan_id": "p", "request_id": "r", "weeks": 1}
     assert runner.WorkoutPlan.model_validate(empty).weekly_schedule == []
