@@ -52,6 +52,28 @@ def _parse_reps(reps: str) -> tuple[int, int, bool]:
     raise ValueError(f"Cannot estimate an unsupported repetition prescription: {reps!r}")
 
 
+def _ascending_ranges() -> list[str]:
+    """Regex alternatives for "L-U" with 1 <= L <= U: fewer digits below, or both 1-2 digits."""
+
+    return [
+        "[1-9]-[1-9][0-9]{1,2}",
+        "[1-9][0-9]-[1-9][0-9]{2}",
+        *(f"{a}-[{a}-9]" for a in range(1, 10)),
+        *(f"{a}[0-9]-[{a + 1}-9][0-9]" for a in range(1, 9)),
+        *(f"{a}{b}-{a}[{b}-9]" for a in range(1, 10) for b in range(10)),
+    ]
+
+
+# A subset of what _parse_reps reads, for a format schema (single_call_strict/_selfcheck): a
+# positive number or an ascending range up to 999, optionally a reps or time unit. Ranges whose
+# bounds both have three digits are left out; a regex cannot compare them compactly.
+READABLE_REPS_PATTERN = (
+    "^([1-9][0-9]{0,2}|"
+    + "|".join(_ascending_ranges())
+    + ")( ?(reps?|s|sec|seconds?|min|minutes?))?$"
+)
+
+
 def adjust_reps(reps: str, increase: int) -> str:
     """Apply a repetition increment; preserve timed bouts without changing duration."""
 

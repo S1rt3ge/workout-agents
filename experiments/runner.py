@@ -41,7 +41,11 @@ from experiments.metrics_freetext import score_freetext, score_trainer60
 from experiments.report import write_report
 from experiments.trainer60 import TRAINER60_PROFILES, TRAINER60_SHA256
 from workout_agent.agents.common import unique_preserve_order
-from workout_agent.agents.planning_rules import COOL_DOWN_BLOCK, WARM_UP_BLOCK
+from workout_agent.agents.planning_rules import (
+    COOL_DOWN_BLOCK,
+    READABLE_REPS_PATTERN,
+    WARM_UP_BLOCK,
+)
 from workout_agent.agents.risk_assessment import (
     _rule_based_safety_scan,
     planning_consistency_issues,
@@ -202,8 +206,9 @@ def strict_plan_schema(weeks):
     weekly_schedule, every week's days and every day's exercises are required with at least one
     item, so constrained decoding cannot skip the schedule (the H2 models returned schema-valid
     plans without weekly_schedule). weekly_schedule has at most the requested weeks (MedGemma
-    27B wrote up to 28 weeks for one and hit the output cap). WorkoutPlan itself, the validator,
-    is unchanged.
+    27B wrote up to 28 weeks for one and hit the output cap), and reps must match
+    READABLE_REPS_PATTERN ("10 per side" made the duration check fail). WorkoutPlan itself, the
+    validator, is unchanged.
     """
 
     schema = WorkoutPlan.model_json_schema()
@@ -213,6 +218,7 @@ def strict_plan_schema(weeks):
         node["properties"][key]["minItems"] = 1
         node["required"] = [*node.get("required", []), key]
     schema["properties"]["weekly_schedule"]["maxItems"] = weeks
+    defs["ExercisePrescription"]["properties"]["reps"]["pattern"] = READABLE_REPS_PATTERN
     return schema
 
 

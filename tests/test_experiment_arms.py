@@ -20,7 +20,7 @@ from experiments.data import (
 from experiments.freetext import FREETEXT_PROFILES
 from experiments.report_trainer60 import tables as trainer60_tables
 from experiments.trainer60 import TRAINER60_PROFILES, TRAINER60_SHA256
-from workout_agent.agents import prompts, schedule_maker
+from workout_agent.agents import planning_rules, prompts, schedule_maker
 from workout_agent.agents.common import resolve_model
 from workout_agent.core.config import Settings
 from workout_agent.services.anthropic_client import (
@@ -1161,6 +1161,9 @@ async def test_strict_schema_requires_a_non_empty_schedule(tmp_path, fake_llm):
                 del node["required"]
         # Table E.10 H2: no more weeks than requested (run_arms requests 1).
         assert sent["properties"]["weekly_schedule"].pop("maxItems") == 1
+        # Table E.10 H9: only repetition texts the duration estimate can read.
+        reps = sent["$defs"]["ExercisePrescription"]["properties"]["reps"]
+        assert reps.pop("pattern") == planning_rules.READABLE_REPS_PATTERN
         assert sent == model_schema  # nothing else in the schema changed
     assert runner.strict_plan_schema(4)["properties"]["weekly_schedule"]["maxItems"] == 4
     # The validator is unchanged: an empty plan still validates; only the decoding is stricter.
