@@ -1,13 +1,21 @@
 """Behavioral regressions for applied progression, time budgets, and calendar conflicts."""
 
 import math
+import re
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
-from workout_agent.agents import plan_export, progress_planner, risk_assessment, schedule_maker
+from workout_agent.agents import (
+    plan_export,
+    planning_rules,
+    progress_planner,
+    risk_assessment,
+    schedule_maker,
+)
 from workout_agent.agents.planning_rules import (
+    _parse_reps,
     adjust_reps,
     estimate_session_minutes,
     fit_day_to_budget,
@@ -90,6 +98,42 @@ def test_timed_prescriptions_do_not_receive_repetition_increments():
 def test_unquantified_or_invalid_prescriptions_are_not_silently_estimated(reps):
     with pytest.raises(ValueError, match="Cannot estimate"):
         estimate_session_minutes([prescription(reps=reps)])
+
+
+REPS_UNITS = ["rep", "reps", "s", "sec", "second", "seconds", "min", "minute", "minutes"]
+REPS_SUFFIXES = ["", *REPS_UNITS, *(f" {unit}" for unit in REPS_UNITS)]
+
+
+def test_every_reps_pattern_match_parses():
+    # Table E.10 H9: the strict format schema allows only reps that _parse_reps reads.
+    pattern = re.compile(planning_rules.READABLE_REPS_PATTERN)
+    numbers = [*range(0, 121), 199, 200, 201, 999, 1000]
+    quantities = [
+        *map(str, numbers),
+        *(f"{a}-{b}" for a in numbers for b in numbers),
+        *(f"0{a}" for a in numbers),
+    ]
+    matched = 0
+    for quantity in quantities:
+        for suffix in REPS_SUFFIXES:
+            if pattern.fullmatch(quantity + suffix):
+                _parse_reps(quantity + suffix)  # raises if the pattern let it through wrongly
+                matched += 1
+    assert matched > 100_000
+
+
+@pytest.mark.parametrize(
+    "reps", ["6-10", "8-12 reps", "30 s", "60s", "1-2 min", "45-60 s", "10-10", "9-120", "999"]
+)
+def test_reps_pattern_accepts_the_prompt_forms(reps):
+    assert re.fullmatch(planning_rules.READABLE_REPS_PATTERN, reps)
+
+
+@pytest.mark.parametrize(
+    "reps", ["10-12 per leg", "10 per side", "AMRAP", "12-6", "20-19", "0", "0 s", ""]
+)
+def test_reps_pattern_rejects_what_the_estimate_cannot_read(reps):
+    assert not re.fullmatch(planning_rules.READABLE_REPS_PATTERN, reps)
 
 
 def test_time_fitting_never_returns_an_empty_session_or_mutates_input():

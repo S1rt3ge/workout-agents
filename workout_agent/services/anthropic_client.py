@@ -59,9 +59,11 @@ def messages_payload(
     }
 
 
-# Structured output accepts a JSON Schema subset: no numeric or string-length bounds, and every
-# object closed (additionalProperties false). The caller still validates against the full model.
+# Structured output accepts a JSON Schema subset: no numeric or string-length bounds, no array
+# bound beyond minItems 0 or 1, and every object closed (additionalProperties false). The caller
+# still validates against the full model.
 _UNSUPPORTED_SCHEMA_KEYS = {
+    "maxItems",
     "minimum",
     "maximum",
     "exclusiveMinimum",

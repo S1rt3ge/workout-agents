@@ -41,7 +41,11 @@ from experiments.metrics_freetext import score_freetext, score_trainer60
 from experiments.report import write_report
 from experiments.trainer60 import TRAINER60_PROFILES, TRAINER60_SHA256
 from workout_agent.agents.common import unique_preserve_order
-from workout_agent.agents.planning_rules import COOL_DOWN_BLOCK, WARM_UP_BLOCK
+from workout_agent.agents.planning_rules import (
+    COOL_DOWN_BLOCK,
+    READABLE_REPS_PATTERN,
+    WARM_UP_BLOCK,
+)
 from workout_agent.agents.risk_assessment import (
     _rule_based_safety_scan,
     planning_consistency_issues,
@@ -196,12 +200,15 @@ STRICT_SCHEMA_RETRIES = 2
 VALIDATION_FEEDBACK_CHARS = 4000
 
 
-def strict_plan_schema():
+def strict_plan_schema(weeks):
     """The WorkoutPlan schema sent by single_call_strict/_selfcheck, with a non-empty schedule.
 
     weekly_schedule, every week's days and every day's exercises are required with at least one
     item, so constrained decoding cannot skip the schedule (the H2 models returned schema-valid
-    plans without weekly_schedule). WorkoutPlan itself, the validator, is unchanged.
+    plans without weekly_schedule). weekly_schedule has at most the requested weeks (MedGemma
+    27B wrote up to 28 weeks for one and hit the output cap), and reps must match
+    READABLE_REPS_PATTERN ("10 per side" made the duration check fail). WorkoutPlan itself, the
+    validator, is unchanged.
     """
 
     schema = WorkoutPlan.model_json_schema()
@@ -210,6 +217,8 @@ def strict_plan_schema():
                       (defs["DayPlan"], "exercises")]:  # fmt: skip
         node["properties"][key]["minItems"] = 1
         node["required"] = [*node.get("required", []), key]
+    schema["properties"]["weekly_schedule"]["maxItems"] = weeks
+    defs["ExercisePrescription"]["properties"]["reps"]["pattern"] = READABLE_REPS_PATTERN
     return schema
 
 
@@ -292,7 +301,7 @@ async def single_call_strict(
     """
 
     prompt = client.json_prompt(single_call_payload(request, freetext, kb_version))
-    schema = strict_plan_schema() if schema_output else None
+    schema = strict_plan_schema(request.weeks) if schema_output else None
     feedback = ""
     plan = kept_findings = kept_answer = None  # the kept plan, its findings, the model's answer
     for _ in range(STRICT_SCHEMA_RETRIES + 1):
